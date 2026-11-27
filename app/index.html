@@ -482,13 +482,31 @@ ${notes}
       box.innerHTML = `<div class="hint" style="margin:0">Signed in${session.email ? ' as <b>' + esc(session.email) + '</b>' : ''} · <a href="#" id="signOut">Sign out</a></div>`;
       $('#signOut').addEventListener('click', (e) => { e.preventDefault(); saveSession(null); renderAuth(); $('#inboxCard').hidden = true; setCloud(''); $('#saveNote').textContent = 'Saved only in this browser. Back up weekly.'; toast('Signed out'); });
     } else {
-      box.innerHTML = `<label for="loginEmail">Sign in to use QuickTurn AI</label><div class="btns"><input id="loginEmail" type="email" placeholder="you@email.com" style="flex:1;min-width:180px"><button class="btn small" id="loginBtn">Email me a sign-in link</button></div>`;
+      box.innerHTML = `<label for="loginEmail">Sign in to use QuickTurn AI</label>
+        <div class="btns"><input id="loginEmail" type="email" placeholder="you@email.com" style="flex:1;min-width:180px"><button class="btn small" id="loginBtn">Email me a sign-in code</button></div>
+        <div id="codeRow" hidden style="margin-top:8px"><label for="loginCode">Enter the 6-digit code from the email</label>
+        <div class="btns"><input id="loginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" style="flex:1;min-width:120px;letter-spacing:3px"><button class="btn small" id="codeBtn">Sign in</button></div>
+        <div class="hint" style="margin:4px 0 0">The email also has a sign-in link; either one works.</div></div>`;
       $('#loginBtn').addEventListener('click', async () => {
         const email = $('#loginEmail').value.trim(); if (!email) { toast('Enter your email'); return; }
         const redirect = location.origin + location.pathname;
         const r = await authFetch('/auth/v1/otp?redirect_to=' + encodeURIComponent(redirect), { method: 'POST', body: JSON.stringify({ email, create_user: false }) });
-        toast(r.ok ? 'Check your email for the sign-in link' : 'That email isn\'t set up yet. Ask Aaron to invite you.');
+        if (!r.ok) { toast('That email isn\'t set up yet. Ask Aaron to invite you.'); return; }
+        $('#codeRow').hidden = false; $('#loginCode').focus();
+        toast('Check your email for the code');
       });
+      const verify = async () => {
+        const email = $('#loginEmail').value.trim(), token = $('#loginCode').value.replace(/\D/g, '');
+        if (!email || token.length < 6) { toast('Enter the code from the email'); return; }
+        const r = await authFetch('/auth/v1/verify', { method: 'POST', body: JSON.stringify({ type: 'email', email, token }) });
+        if (!r.ok) { toast('That code didn\'t work. It may be expired, so send a new one.'); return; }
+        const d = await r.json();
+        saveSession({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: d.expires_at || Math.floor(Date.now() / 1000) + (d.expires_in || 3600), email: d.user?.email || email });
+        renderAuth(); toast('Signed in');
+        if (cloudOn()) cloudPull();
+      };
+      $('#codeBtn').addEventListener('click', verify);
+      $('#loginCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') verify(); });
     }
   }
 
