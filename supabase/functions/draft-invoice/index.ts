@@ -42,6 +42,8 @@ const SCHEMA = {
     mileage: { type: "string" },
     work: { type: "string", description: "1-3 short professional sentences describing the work" },
     laborHours: { type: "number" },
+    laborRate: { type: "number", description: "Hourly labor rate the mechanic stated in these notes, or 0 if not stated" },
+    statedTotal: { type: "number", description: "Total the mechanic said the job came to (before tax), or 0 if not stated" },
     driveHours: { type: "number" },
     roadCall: { type: "boolean", description: "True only if a road call, service call or dispatch is mentioned" },
     parts: {
@@ -73,8 +75,16 @@ Rules:
 - Convert minutes to hours (40 min = 0.67).
 - If something is missing or unclear, leave it empty or 0 and add a short question to "questions".
 - Write "work" in plain, professional language a fleet manager would accept.
+- If the notes say "today" or "yesterday", work out the date from the date the notes were sent (given below).
 - Always answer by calling the invoice_draft tool exactly once. Do not reply with plain text.
 - Voice memo transcripts and talk-to-text may mishear words. Fix obvious diesel-repair mishearings from context; if a number, part or customer name is doubtful, ask in "questions" instead of guessing.`;
+
+// A draft is usable only if it has real content (the model sometimes calls the tool with empty input).
+function hasContent(d: Record<string, unknown> | null): boolean {
+  if (!d || typeof d !== "object") return false;
+  return !!(String(d.work ?? "").trim() || String(d.billTo ?? "").trim() || Number(d.laborHours) > 0 ||
+    (Array.isArray(d.parts) && d.parts.length) || (Array.isArray(d.extras) && d.extras.length));
+}
 
 const MAX_IMAGES = 6;
 const MAX_IMAGE_B64 = 3_000_000; // ~2.2 MB per image after the app shrinks it
@@ -129,6 +139,7 @@ Deno.serve(async (req) => {
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];
 
     // 2b) Optional: draft straight from texts in the Inbox (photos are fetched from Twilio here).
+    let sentOn = new Date(Date.now() - 7 * 3600_000).toISOString().slice(0, 10); // Mountain time, roughly
     const ids = Array.isArray(body?.messageIds) ? body.messageIds.slice(0, 30).map(Number).filter(Boolean) : [];
     if (ids.length) {
       const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -138,6 +149,7 @@ Deno.serve(async (req) => {
       const rows = r.ok ? await r.json() : [];
       const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID"), tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
       const texts: string[] = [];
+      if (rows[0]?.received_at) sentOn = new Date(Date.parse(rows[0].received_at) - 7 * 3600_000).toISOString().slice(0, 10);
       for (const row of rows) {
         if (row.body) texts.push(row.body);
         for (const m of (row.media ?? [])) {
@@ -172,38 +184,51 @@ Deno.serve(async (req) => {
       if (!OK_TYPES.includes(type) || !data || data.length > MAX_IMAGE_B64) continue;
       content.push({ type: "image", source: { type: "base64", media_type: type, data } });
     }
-    content.push({ type: "text", text: `Job notes:\n"""\n${notes || "(no notes, use the receipt photos)"}\n"""` });
+    content.push({ type: "text", text: `Notes sent on: ${sentOn}\nJob notes:\n"""\n${notes || "(no notes, use the receipt photos)"}\n"""` });
 
     // 3) Ask Claude, forcing the structured answer.
     const apiKey = secret("ANTHROPIC_API_KEY", "Anthropic API Key");
     if (!apiKey) return json({ error: "The AI key isn't set up yet (ANTHROPIC_API_KEY)." }, 500);
-    const ai = await fetch("https://api.anthropic.com/v1/messages", {
+    const tools = [{ name: "invoice_draft", description: "Return the invoice data for this job.", input_schema: SCHEMA }];
+    const messages: unknown[] = [{ role: "user", content }];
+    const ask = () => fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
         model: Deno.env.get("ANTHROPIC_MODEL") || "claude-sonnet-5-5",
-        max_tokens: 8000,
-        system: SYSTEM,
-        tools: [{ name: "invoice_draft", description: "Return the invoice data for this job.", input_schema: SCHEMA }],
-        tool_choice: { type: "auto" },
-        messages: [{ role: "user", content }],
+        max_tokens: 8000, system: SYSTEM, tools, tool_choice: { type: "auto" }, messages,
       }),
     });
-    if (!ai.ok) {
-      const detail = await ai.text();
-      console.error("Anthropic error", ai.status, detail.slice(0, 500));
-      return json({ error: `QuickTurn AI couldn't draft this (error ${ai.status}). Try again or fill it in by hand.` }, 502);
+    let draft: Record<string, unknown> | null = null;
+    let out: Record<string, unknown> = {};
+    for (let attempt = 1; attempt <= 3 && !hasContent(draft); attempt++) {
+      const ai = await ask();
+      if (!ai.ok) {
+        const detail = await ai.text();
+        console.error("Anthropic error", ai.status, detail.slice(0, 500));
+        return json({ error: `QuickTurn AI couldn't draft this (error ${ai.status}). Try again or fill it in by hand.` }, 502);
+      }
+      out = await ai.json();
+      const blocks = (out?.content ?? []) as { type: string; id?: string; input?: Record<string, unknown>; text?: string }[];
+      const tool = blocks.find((b) => b.type === "tool_use");
+      draft = tool?.input ?? null;
+      if (!hasContent(draft)) {
+        // Fallback: pull a JSON object out of a plain-text answer.
+        const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        const m = text.match(/\{[\s\S]*\}/);
+        try { if (m) draft = JSON.parse(m[0]); } catch (_) { /* keep trying */ }
+      }
+      if (!hasContent(draft)) {
+        console.error("Empty draft on attempt", attempt, JSON.stringify(blocks.map((b) => ({ type: b.type, input: b.input }))).slice(0, 500));
+        if (tool?.id) {
+          // Tell the model its call was empty so the next try fills it in.
+          messages.push({ role: "assistant", content: blocks });
+          messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, is_error: true,
+            content: "That call was empty. Call invoice_draft again with every field filled in from the job notes." }] });
+        }
+      }
     }
-    const out = await ai.json();
-    const tool = (out?.content ?? []).find((b: { type: string }) => b.type === "tool_use");
-    let draft = tool?.input ?? null;
-    if (!draft) {
-      // Fallback: pull a JSON object out of a plain-text answer.
-      const text = (out?.content ?? []).filter((b: { type: string }) => b.type === "text").map((b: { text: string }) => b.text).join("\n");
-      const m = text.match(/\{[\s\S]*\}/);
-      try { draft = m ? JSON.parse(m[0]) : null; } catch (_) { draft = null; }
-    }
-    if (!draft) return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
+    if (!hasContent(draft)) return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
     return json({ draft, usage: out?.usage ?? null });
   } catch (e) {
     console.error(e);

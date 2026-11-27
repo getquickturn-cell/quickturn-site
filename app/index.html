@@ -437,6 +437,11 @@ ${notes}
     if (Array.isArray(d.extras)) j.extras = d.extras.filter(x => x && (x.desc || x.amount)).map(x => ({ desc: String(x.desc || ''), amount: num(x.amount) || '' }));
     persist(); renderJobForm(); renderInvoice();
     const qs = Array.isArray(d.questions) ? d.questions.filter(Boolean) : [];
+    // Cross-check against what the mechanic said, so a markup or rate mismatch is caught before it goes out.
+    const p = profile(), money = (n) => '$' + n.toFixed(2);
+    if (num(d.laborRate) && num(d.laborRate) !== num(p.laborRate)) qs.unshift(`Mechanic said ${money(num(d.laborRate))}/hr but the profile rate is ${money(num(p.laborRate))}/hr.`);
+    const sub = calc(p, j).subtotal;
+    if (num(d.statedTotal) && Math.abs(num(d.statedTotal) - sub) > 1) qs.unshift(`Mechanic's total was ${money(num(d.statedTotal))} before tax, but this invoice comes to ${money(sub)} before tax (check parts markup and rates).`);
     toast(qs.length ? 'Filled. Check: ' + qs.join(' · ') : 'Filled: review every line');
     return qs;
   }
