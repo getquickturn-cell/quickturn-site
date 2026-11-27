@@ -199,7 +199,11 @@ Deno.serve(async (req) => {
         if (row.body) texts.push(row.body);
         for (const m of (row.media ?? [])) {
           const type = String(m.content_type ?? "");
-          const twAuth: Record<string, string> = sid && tok ? { Authorization: "Basic " + btoa(`${sid}:${tok}`) } : {};
+          // The media link names the Twilio account it belongs to; use that account ID with our auth token.
+          const urlSid = String(m.url ?? "").match(/Accounts\/(AC[0-9a-f]{32})/i)?.[1] ?? "";
+          if (urlSid && sid !== urlSid) console.error("Twilio SID secret doesn't match the account in the media link", JSON.stringify({ secretLength: sid.length, secretStartsAC: sid.startsWith("AC") }));
+          const useSid = urlSid || sid;
+          const twAuth: Record<string, string> = useSid && tok ? { Authorization: "Basic " + btoa(`${useSid}:${tok}`) } : {};
           if (type.startsWith("audio/") || type === "video/3gpp" || type === "video/mp4") {
             // Voice memo: transcribe with Deepgram, then treat it as notes.
             const said = await transcribe(m.url, type, twAuth);
