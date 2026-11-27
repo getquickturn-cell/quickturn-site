@@ -99,11 +99,12 @@ const KEYTERMS = ["DPF", "DEF", "EGR", "SCR", "turbo", "injector", "actuator", "
 
 async function transcribe(url: string, type: string, auth: Record<string, string>): Promise<string> {
   const key = secret("DEEPGRAM_API_KEY", "deepgram api key");
-  if (!key) return "";
+  if (!key) { console.error("Transcribe: no DEEPGRAM_API_KEY secret found"); return ""; }
   try {
     const audio = await fetch(url, { headers: auth });
-    if (!audio.ok) return "";
+    if (!audio.ok) { console.error("Transcribe: couldn't download audio from Twilio", audio.status, JSON.stringify({ hasAuth: !!auth.Authorization })); return ""; }
     const bytes = new Uint8Array(await audio.arrayBuffer());
+    console.log("Transcribe: audio", type, bytes.length, "bytes");
     if (bytes.length > 20_000_000) return "";
     const q = new URLSearchParams({ model: "nova-3", smart_format: "true", punctuate: "true" });
     for (const k of KEYTERMS) q.append("keyterm", k);
@@ -114,7 +115,9 @@ async function transcribe(url: string, type: string, auth: Record<string, string
     });
     if (!r.ok) { console.error("Deepgram error", r.status, (await r.text()).slice(0, 300)); return ""; }
     const out = await r.json();
-    return String(out?.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "").trim();
+    const said = String(out?.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "").trim();
+    if (!said) console.error("Transcribe: Deepgram returned no words", JSON.stringify(out?.metadata ?? {}).slice(0, 300));
+    return said;
   } catch (e) { console.error("Transcribe failed", e); return ""; }
 }
 
@@ -219,6 +222,9 @@ Deno.serve(async (req) => {
       notes = [texts.join("\n"), notes].filter(Boolean).join("\n").slice(0, 20000);
     }
     if (!notes.trim() && images.length === 0) return json({ error: "Add job notes or a receipt photo." }, 400);
+    if (images.length === 0 && heard.length && heard.every((h) => h.startsWith("[A voice memo couldn't"))) {
+      return json({ error: "The voice memo couldn't be turned into text. Ask the mechanic to resend it or type the details.", heard }, 422);
+    }
 
     const content: unknown[] = [];
     for (const img of images) {
