@@ -6,7 +6,10 @@
 //   ALLOWED_EMAILS      comma-separated emails allowed to use it, e.g. getquickturn@gmail.com,danny@example.com
 //   ANTHROPIC_MODEL     optional; defaults to claude-sonnet-5-5
 //   DEEPGRAM_API_KEY    turns texted voice memos into text
-//   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos
+//   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos, and to text invoices back
+//   TWILIO_MESSAGING_SERVICE_SID   optional; defaults to the "QuickTurn Texting" service
+//
+// Two jobs: draft an invoice (default), or {action:"send"} to text a finished invoice image to a mechanic.
 // SUPABASE_URL and SUPABASE_ANON_KEY are provided by Supabase automatically.
 
 // Find a secret even if it was saved with spaces, different capitals, or a small typo.
@@ -43,7 +46,6 @@ const SCHEMA = {
     work: { type: "string", description: "1-3 short professional sentences describing the work" },
     laborHours: { type: "number" },
     laborRate: { type: "number", description: "Hourly labor rate the mechanic stated in these notes, or 0 if not stated" },
-    statedTotal: { type: "number", description: "Total the mechanic said the job came to (before tax), or 0 if not stated" },
     driveHours: { type: "number" },
     roadCall: { type: "boolean", description: "True only if a road call, service call or dispatch is mentioned" },
     parts: {
@@ -71,7 +73,8 @@ const SCHEMA = {
 const SYSTEM = `You turn a mobile diesel mechanic's job notes and parts-receipt photos into invoice data.
 Rules:
 - Use only what the notes and receipts show. Never invent customers, prices, hours or parts.
-- Parts "cost" is what the mechanic paid per item on the receipt (before any markup). Ignore receipt tax lines and totals; list each part.
+- Parts "cost" is what the mechanic paid per item (his cost, before markup). QuickTurn adds the markup and sales tax itself, so never add markup or tax, and ignore receipt tax lines and totals; list each part.
+- If a price covers several items ("3 gallons of coolant, $72"), divide it so "cost" is per item.
 - Convert minutes to hours (40 min = 0.67).
 - If something is missing or unclear, leave it empty or 0 and add a short question to "questions".
 - Write "work" in plain, professional language a fleet manager would accept.
@@ -115,6 +118,43 @@ async function transcribe(url: string, type: string, auth: Record<string, string
   } catch (e) { console.error("Transcribe failed", e); return ""; }
 }
 
+// Text a finished invoice image back to the mechanic. The image is stored privately in Supabase Storage
+// and Twilio fetches it through a signed link that expires in 7 days (the link never appears in the text).
+async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Promise<Response> {
+  const to = String(body.to ?? "").replace(/[^+\d]/g, "");
+  if (!/^\+1\d{10}$/.test(to)) return json({ error: "That mechanic's phone number doesn't look right." }, 400);
+  const png = String(body.png ?? "");
+  if (!png || png.length > 6_000_000) return json({ error: "The invoice image is missing or too large." }, 400);
+  const text = String(body.text ?? "").slice(0, 600);
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const h = { apikey: service, Authorization: `Bearer ${service}` };
+
+  // Make sure the private "invoices" bucket exists (harmless if it already does).
+  await fetch(`${supaUrl}/storage/v1/bucket`, { method: "POST", headers: { ...h, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "invoices", name: "invoices", public: false }) }).catch(() => {});
+
+  const bin = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+  const path = `${String(body.invoiceId ?? "draft").replace(/[^\w-]/g, "")}/${Date.now()}.png`;
+  const up = await fetch(`${supaUrl}/storage/v1/object/invoices/${path}`, { method: "POST",
+    headers: { ...h, "Content-Type": "image/png", "x-upsert": "true" }, body: bin });
+  if (!up.ok) { console.error("Upload failed", up.status, await up.text()); return json({ error: "Couldn't store the invoice image." }, 500); }
+  const sg = await fetch(`${supaUrl}/storage/v1/object/sign/invoices/${path}`, { method: "POST",
+    headers: { ...h, "Content-Type": "application/json" }, body: JSON.stringify({ expiresIn: 7 * 24 * 3600 }) });
+  const signed = sg.ok ? (await sg.json())?.signedURL : null;
+  if (!signed) { console.error("Sign failed", sg.status); return json({ error: "Couldn't prepare the invoice image." }, 500); }
+  const mediaUrl = `${supaUrl}/storage/v1${signed.startsWith("/") ? "" : "/"}${signed}`;
+
+  const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID"), tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
+  if (!sid || !tok) return json({ error: "Texting isn't set up (Twilio keys missing)." }, 500);
+  const form = new URLSearchParams({ To: to, Body: text, MediaUrl: mediaUrl,
+    MessagingServiceSid: secret("TWILIO_MESSAGING_SERVICE_SID") || "MG4be66452cab58c2fb7ac51a0ca8f0c0e" });
+  const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, { method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${sid}:${tok}`), "Content-Type": "application/x-www-form-urlencoded" }, body: form });
+  const tj = await tw.json().catch(() => ({}));
+  if (!tw.ok) { console.error("Twilio send failed", tw.status, JSON.stringify(tj).slice(0, 400)); return json({ error: `Texting failed: ${tj?.message ?? tw.status}` }, 502); }
+  return json({ sent: true, sid: tj.sid, status: tj.status });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
@@ -135,10 +175,12 @@ Deno.serve(async (req) => {
 
     // 2) Read and check the request.
     const body = await req.json().catch(() => ({}));
+    if (body?.action === "send") return await sendInvoice(body, supaUrl);
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];
 
     // 2b) Optional: draft straight from texts in the Inbox (photos are fetched from Twilio here).
+    let heard: string[] = [];
     let sentOn = new Date(Date.now() - 7 * 3600_000).toISOString().slice(0, 10); // Mountain time, roughly
     const ids = Array.isArray(body?.messageIds) ? body.messageIds.slice(0, 30).map(Number).filter(Boolean) : [];
     if (ids.length) {
@@ -173,6 +215,7 @@ Deno.serve(async (req) => {
           } catch (_) { /* skip unreadable media */ }
         }
       }
+      heard = texts;
       notes = [texts.join("\n"), notes].filter(Boolean).join("\n").slice(0, 20000);
     }
     if (!notes.trim() && images.length === 0) return json({ error: "Add job notes or a receipt photo." }, 400);
@@ -229,7 +272,7 @@ Deno.serve(async (req) => {
       }
     }
     if (!hasContent(draft)) return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
-    return json({ draft, usage: out?.usage ?? null });
+    return json({ draft, heard, usage: out?.usage ?? null });
   } catch (e) {
     console.error(e);
     return json({ error: "Something went wrong drafting this invoice." }, 500);
