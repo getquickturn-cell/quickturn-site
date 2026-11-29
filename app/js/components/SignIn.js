@@ -8,6 +8,7 @@
 
 import { onUnmounted, reactive, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
+import { redirectError } from '../cloud.js';
 
 /**
  * Seconds before a resend is allowed.
@@ -20,7 +21,9 @@ const RESEND_COOLDOWN = 30;
 
 export default {
   setup() {
-    const form = reactive({ email: '', code: '', stage: 'email', error: '', busy: false });
+    // A failed redirect is reported once, as the starting error, so the reason is visible rather
+    // than leaving someone to guess why the link they just clicked did nothing.
+    const form = reactive({ email: '', code: '', stage: 'email', error: redirectError, busy: false });
     const resendIn = ref(0);
     const resent = ref(false);
     let timer = null;

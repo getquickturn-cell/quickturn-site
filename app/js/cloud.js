@@ -39,18 +39,35 @@ export const currentSession = () => session;
 export const signedIn = () => configured && !!session;
 
 /**
- * A magic-link sign-in lands back here with the tokens in the URL hash. Read them once, then
- * strip the hash so the tokens are not left sitting in the address bar or in history.
+ * A sign-in redirect lands back here with its result in the URL hash — tokens on success, a reason
+ * on failure. Read it once, then strip the hash so tokens are not left in the address bar.
+ *
+ * Failures used to be dropped on the floor, which is how "token is invalid or expired" turned into
+ * a sign-in screen that just sat there. The usual cause is not the user: Gmail and Outlook prefetch
+ * links in email to scan them, consuming a single-use token before anyone clicks it. That is why
+ * this app signs in with a 6-digit code — but the hash still has to be read, because an old link in
+ * someone's inbox will keep landing here.
  */
-if (location.hash.includes('access_token=')) {
+export let redirectError = '';
+
+if (location.hash.length > 1) {
   const hash = new URLSearchParams(location.hash.slice(1));
-  setSession({
-    access_token: hash.get('access_token'),
-    refresh_token: hash.get('refresh_token'),
-    expires_at: Math.floor(Date.now() / 1000) + (parseInt(hash.get('expires_in'), 10) || 3600),
-    email: '',
-  });
-  history.replaceState(null, '', location.pathname + location.search);
+
+  if (hash.get('access_token')) {
+    setSession({
+      access_token: hash.get('access_token'),
+      refresh_token: hash.get('refresh_token'),
+      expires_at: Math.floor(Date.now() / 1000) + (parseInt(hash.get('expires_in'), 10) || 3600),
+      email: '',
+    });
+    history.replaceState(null, '', location.pathname + location.search);
+  } else if (hash.get('error') || hash.get('error_description')) {
+    const detail = (hash.get('error_description') || hash.get('error') || '').replace(/\+/g, ' ');
+    redirectError = /expired|invalid/i.test(detail)
+      ? `That sign-in link didn't work (${detail}). Links get used up by email providers scanning them — request a code below instead.`
+      : `Sign-in failed: ${detail}`;
+    history.replaceState(null, '', location.pathname + location.search);
+  }
 }
 
 function authFetch(path, opts = {}) {
@@ -100,7 +117,14 @@ export async function verifyCode(email, code) {
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || !d.access_token) {
-    return { ok: false, error: d.msg || d.error_description || 'That code did not work. Check it or send a new one.' };
+    const detail = d.msg || d.error_description || '';
+    // GoTrue says "Token has expired or is invalid" for three different situations, and the raw
+    // wording sends people looking for a problem with the code they just typed. Name the real
+    // causes instead: only the newest code works, and codes expire in an hour.
+    const error = /expired|invalid/i.test(detail)
+      ? 'That code didn\'t work. Only the most recent code is valid, and codes expire after an hour — use Resend code to get a fresh one.'
+      : detail || 'That code didn\'t work. Check it or send a new one.';
+    return { ok: false, error };
   }
   setSession({
     access_token: d.access_token,
