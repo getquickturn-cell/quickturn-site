@@ -172,8 +172,42 @@ export function touchProfile() {
   queueMechanic(profile());
 }
 
-export async function syncNow() {
+/**
+ * Hold a fast action long enough to be seen.
+ *
+ * These requests usually return in well under a tenth of a second, which looks exactly like
+ * nothing happening. One helper so the spinners on Refresh and Sync cannot drift apart.
+ */
+export const SPIN_MS = 450;
+
+export async function atLeast(ms, work) {
+  const startedAt = Date.now();
+  try {
+    return await work();
+  } finally {
+    const remaining = ms - (Date.now() - startedAt);
+    if (remaining > 0) await new Promise((done) => setTimeout(done, remaining));
+  }
+}
+
+/**
+ * Pull everything down from the cloud and merge.
+ *
+ * This is the only thing that refreshes invoices and profiles — the 60-second poll covers the
+ * inbox alone. So with two people working the same queue, this button is how one of them sees
+ * the other's edits without reloading.
+ *
+ * `announce` reports the outcome, because a sync that changes nothing and a sync that failed to
+ * run look identical otherwise. Boot syncs silently.
+ */
+export async function syncNow({ announce = false } = {}) {
   if (!state.signedIn) return;
+
+  const fingerprint = () => JSON.stringify([
+    state.invoices.map((i) => [i.id, i.number, i.total, i.status]).sort(),
+    state.profiles.map((p) => p.id).sort(),
+  ]);
+  const before = fingerprint();
 
   try {
     const result = await cloud.pull(state);
@@ -190,9 +224,11 @@ export async function syncNow() {
       persist();
     }
     await refreshInbox();
+    if (announce) toast(before === fingerprint() ? 'Already up to date' : 'Synced — invoices updated');
   } catch (err) {
     console.error(err);
     state.cloudStatus = 'Offline — saved in this browser only';
+    if (announce) toast('Could not reach the cloud');
   }
 }
 

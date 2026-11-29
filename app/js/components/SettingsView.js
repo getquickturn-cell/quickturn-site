@@ -9,7 +9,7 @@
  * then data that spans every mechanic, then the account itself.
  */
 
-import { computed } from '../../vendor/vue.esm-browser.prod.js';
+import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { normPhone } from '../core.js';
 
@@ -24,6 +24,23 @@ export default {
      * recognise this number", and the reason is invisible unless it is spelled out here.
      */
     const smsMatch = computed(() => normPhone(profile.value.textFrom || profile.value.phone));
+
+    const syncing = ref(false);
+
+    /**
+     * Pulling is the only way to see another person's invoice edits — the background poll
+     * refreshes the inbox alone. It reports the outcome, because "nothing changed" and "the
+     * button did nothing" look the same otherwise.
+     */
+    async function sync() {
+      if (syncing.value) return;
+      syncing.value = true;
+      try {
+        await store.atLeast(store.SPIN_MS, () => store.syncNow({ announce: true }));
+      } finally {
+        syncing.value = false;
+      }
+    }
 
     const invoiceCount = computed(() =>
       state.invoices.filter((i) => i.profileId === state.currentId).length);
@@ -57,13 +74,12 @@ export default {
     }
 
     return {
-      state, profile, smsMatch, invoiceCount, onRestore, confirmRemove,
+      state, profile, smsMatch, invoiceCount, onRestore, confirmRemove, syncing, sync,
       touch: store.touchProfile,
       addProfile: store.addProfile,
       downloadBackup: store.downloadBackup,
       downloadAllCsv: store.downloadAllCsv,
       signOut: store.signOut,
-      syncNow: store.syncNow,
       back: () => { state.view = 'jobs'; },
     };
   },
@@ -183,7 +199,10 @@ export default {
           <template v-else>Not signed in. Invoices save in this browser only.</template>
         </p>
         <div class="row wrap">
-          <button v-if="state.signedIn" class="btn" @click="syncNow">Sync now</button>
+          <button v-if="state.signedIn" class="btn" :disabled="syncing" @click="sync">
+            <span v-if="syncing" class="spinner" aria-hidden="true"></span>
+            {{ syncing ? 'Syncing…' : 'Sync now' }}
+          </button>
           <button v-if="state.signedIn" class="btn" @click="signOut">Sign out</button>
           <button class="btn link" @click="back">← Back to jobs</button>
         </div>

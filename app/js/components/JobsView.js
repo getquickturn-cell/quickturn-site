@@ -9,15 +9,6 @@ import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { money } from '../core.js';
 
-/**
- * How long the refresh spinner stays up at minimum.
- *
- * The request usually returns in well under a tenth of a second, which looks exactly like
- * nothing happening. Holding the spinner briefly is the difference between "the button is
- * broken" and "there is nothing new".
- */
-const MIN_SPIN_MS = 450;
-
 export default {
   setup() {
     const state = store.state;
@@ -26,12 +17,9 @@ export default {
     async function refresh() {
       if (refreshing.value) return;
       refreshing.value = true;
-      const startedAt = Date.now();
       try {
-        await store.refreshInbox();
+        await store.atLeast(store.SPIN_MS, () => store.refreshInbox());
       } finally {
-        const remaining = MIN_SPIN_MS - (Date.now() - startedAt);
-        if (remaining > 0) await new Promise((done) => setTimeout(done, remaining));
         refreshing.value = false;
       }
     }
