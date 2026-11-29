@@ -1,0 +1,366 @@
+/**
+ * Tests for the store and every component template.
+ *
+ * Run with: node --test app/js/app.test.mjs
+ *
+ * Two things are checked here that a browser would otherwise have to find:
+ *  - Every Vue template compiles. Without a build step a typo in a template is a blank screen at
+ *    runtime, discovered by whoever opens the app — which during the pilot is a mechanic.
+ *  - The store's actions do what the invoice flow depends on: numbering, missing-field blocking,
+ *    and not losing a mechanic's corrections.
+ */
+
+import './browser-stub.mjs';
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+import { compile } from '@vue/compiler-dom';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+// ---------------------------------------------------------------------------
+// Templates
+// ---------------------------------------------------------------------------
+
+test('every component template compiles', async () => {
+  const dir = join(here, 'components');
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.js'));
+  assert.ok(files.length >= 5, `expected the component files, found ${files.length}`);
+
+  for (const file of [...files.map((f) => join(dir, f)), join(here, 'app.js')]) {
+    const source = await readFile(file, 'utf8');
+    const match = source.match(/template:\s*`([\s\S]*?)`,?\s*\n\};/);
+    assert.ok(match, `no template found in ${file}`);
+
+    // `compile` reports every problem through onError, including recoverable ones, so rethrowing
+    // there is what turns a bad directive into a failing test rather than a blank screen.
+    let result;
+    assert.doesNotThrow(() => {
+      result = compile(match[1], { onError: (e) => { throw new Error(`${file}: ${e.message}`); } });
+    });
+    assert.ok(result.code.length > 0, `${file}: compiled to nothing`);
+  }
+});
+
+/**
+ * Every binding a template reads must exist on what setup() returns.
+ *
+ * A missing binding renders as blank rather than throwing, so it survives a click-through and
+ * reaches the pilot as a silently empty field. This runs setup() for real and compares its keys
+ * against the identifiers the compiler says the template resolves from scope — no guessing.
+ *
+ * app.js is excluded because importing it mounts the app, which needs a real DOM. Its template is
+ * still compiled by the test above.
+ */
+test('no template references a binding its setup() does not return', async () => {
+  const { init } = await import('./store.js');
+  init();
+
+  const dir = join(here, 'components');
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.js'));
+
+  for (const file of files) {
+    const component = (await import(`./components/${file}`)).default;
+    const bindings = new Set(Object.keys(component.setup() || {}));
+    for (const name of Object.keys(component.components || {})) bindings.add(name);
+
+    // `prefixIdentifiers` makes the compiler mark every identifier it resolves from the component
+    // instance as `_ctx.<name>`, which is exactly the set a template needs setup() to provide.
+    const { code } = compile(component.template, { prefixIdentifiers: true, mode: 'module' });
+
+    for (const m of code.matchAll(/_ctx\.([a-zA-Z_$][\w$]*)/g)) {
+      assert.ok(bindings.has(m[1]),
+        `${file}: template reads "${m[1]}" but setup() returns ${[...bindings].sort().join(', ')}`);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
+const { resetStorage } = await import('./browser-stub.mjs');
+const store = await import('./store.js');
+const { num } = await import('./core.js');
+
+/** A clean store with one named mechanic. Each test starts from here. */
+function fresh() {
+  resetStorage();
+  store.state.profiles = [];
+  store.state.invoices = [];
+  store.state.currentId = null;
+  store.state.editingId = null;
+  store.state.inbox = [];
+  store.state.selectedMessages = [];
+  store.state.draftMessageIds = [];
+  store.state.photos = [];
+  store.state.questions = [];
+  store.state.signedIn = false;
+  store.state.cloudStatus = '';
+  store.state.sendStatus = '';
+  store.init();
+  const p = store.profile();
+  p.businessName = 'Smith Diesel';
+  p.phone = '(303) 555-1234';
+  return p;
+}
+
+test('a first run creates one usable mechanic', () => {
+  fresh();
+  assert.equal(store.state.profiles.length, 1);
+  assert.equal(store.state.currentId, store.state.profiles[0].id);
+  assert.equal(store.profile().laborRate, 125);
+  assert.equal(store.state.view, 'jobs');
+});
+
+test('saved state survives a reload, gaining fields added since', () => {
+  resetStorage();
+  store.init();
+  const p = store.profile();
+  p.businessName = 'Smith Diesel';
+  store.state.draft.billTo = 'Mountain Freight';
+  store.persist();
+
+  // Simulate a reload.
+  store.state.profiles = [];
+  store.init();
+
+  assert.equal(store.profile().businessName, 'Smith Diesel');
+  assert.equal(store.state.draft.billTo, 'Mountain Freight');
+  assert.equal(store.profile().terms, 'Due on receipt', 'a field absent from old saves is filled');
+});
+
+test('a corrupt localStorage entry does not brick the app', () => {
+  resetStorage();
+  localStorage.setItem('qt_invoice_v1', '{not json');
+  store.state.profiles = [];
+  store.init();
+  assert.equal(store.state.profiles.length, 1, 'falls back to a fresh mechanic');
+});
+
+test('saving numbers the invoice and advances the counter', () => {
+  const p = fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+
+  const first = store.saveInvoice();
+  assert.equal(first.number, 1001);
+  assert.equal(first.total, 250);
+  assert.equal(p.nextNumber, 1002);
+  assert.equal(store.state.editingId, first.id, 'the saved invoice becomes the one being edited');
+});
+
+test('re-saving an invoice keeps its number', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+
+  const first = store.saveInvoice();
+  store.state.draft.laborHours = 3;
+  const again = store.saveInvoice();
+
+  assert.equal(again.id, first.id, 'a customer has already seen #1001 — it is one invoice');
+  assert.equal(again.number, 1001);
+  assert.equal(store.state.invoices.length, 1);
+  assert.equal(again.total, 375, 'the correction is saved');
+});
+
+test('numbering steps past invoices the cloud brought in', () => {
+  // The old page trusted the profile counter alone, so after a sync pulled down #1040 the next
+  // save reused a number that was already on a customer's invoice.
+  const p = fresh();
+  p.nextNumber = 1002;
+  store.state.invoices.push({
+    id: 'from-cloud', profileId: p.id, number: 1040, status: 'Sent', total: 100,
+    job: { billTo: 'Other', date: '2026-11-01' },
+  });
+
+  assert.equal(store.nextNumber(), 1041);
+
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'PM service';
+  store.state.draft.laborHours = 1;
+  assert.equal(store.saveInvoice().number, 1041);
+});
+
+test("another mechanic's invoices do not affect this one's numbering", () => {
+  const p = fresh();
+  store.state.invoices.push({
+    id: 'other', profileId: 'someone-else', number: 5000, status: 'Sent', total: 10,
+    job: { billTo: 'X' },
+  });
+  assert.equal(store.nextNumber(), num(p.nextNumber));
+});
+
+test('missing() names what blocks sending and clears as fields are filled', () => {
+  fresh();
+  assert.deepEqual(store.missing(), ['who to bill', 'what was done', 'labor hours']);
+
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = '2.5';
+  assert.deepEqual(store.missing(), []);
+});
+
+test('totals() prices the live draft against the live rates', () => {
+  const p = fresh();
+  store.state.draft.laborHours = 3;
+  store.state.draft.parts.push({ desc: 'Starter', qty: 1, cost: 612 });
+  assert.equal(store.totals().total, 1195.46);   // 375 + 765 + 55.46
+
+  p.laborRate = 150;
+  assert.equal(store.totals().total, 1270.46, 'a rate change reprices immediately');
+});
+
+test('startNew() clears the AI context so the next draft is not polluted', () => {
+  fresh();
+  store.state.draft.billTo = 'Old customer';
+  store.state.draftMessageIds = [7, 8];
+  store.state.photos = [{ name: 'receipt.jpg' }];
+  store.state.questions = ['Who paid for the part?'];
+  store.state.selectedMessages = [7];
+
+  store.startNew();
+
+  assert.equal(store.state.draft.billTo, '');
+  assert.deepEqual(store.state.draftMessageIds, []);
+  assert.deepEqual(store.state.photos, []);
+  assert.deepEqual(store.state.questions, []);
+  assert.deepEqual(store.state.selectedMessages, []);
+  assert.equal(store.state.editingId, null);
+  assert.equal(store.state.view, 'review');
+});
+
+test('openInvoice() loads a saved invoice for editing', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+  const saved = store.saveInvoice();
+
+  store.startNew();
+  assert.equal(store.state.draft.billTo, '');
+
+  store.openInvoice(saved.id);
+  assert.equal(store.state.draft.billTo, 'Mountain Freight');
+  assert.equal(store.state.editingId, saved.id);
+  assert.equal(store.state.view, 'review');
+  assert.equal(store.currentInvoice().number, 1001);
+});
+
+test('editing an invoice does not mutate the stored copy until saved', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+  const saved = store.saveInvoice();
+
+  store.openInvoice(saved.id);
+  store.state.draft.billTo = 'Typed by mistake';
+
+  const stored = store.state.invoices.find((i) => i.id === saved.id);
+  assert.equal(stored.job.billTo, 'Mountain Freight',
+    'the draft is a copy — an accidental keystroke must not rewrite a sent invoice');
+});
+
+test('deleting an invoice clears it from the editor too', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+  const saved = store.saveInvoice();
+
+  store.deleteInvoice(saved.id);
+  assert.equal(store.state.invoices.length, 0);
+  assert.equal(store.state.editingId, null);
+});
+
+test('invoicesForProfile() lists newest first and hides other mechanics', () => {
+  const p = fresh();
+  store.state.invoices.push(
+    { id: 'a', profileId: p.id, number: 1001, status: 'Sent', total: 1, job: { billTo: 'A' } },
+    { id: 'b', profileId: p.id, number: 1003, status: 'Draft', total: 2, job: { billTo: 'B' } },
+    { id: 'c', profileId: 'other', number: 9999, status: 'Sent', total: 3, job: { billTo: 'C' } },
+  );
+  assert.deepEqual(store.invoicesForProfile().map((i) => i.number), [1003, 1001]);
+});
+
+test('switching mechanic starts a clean invoice rather than carrying one over', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.addProfile();
+  const second = store.profile();
+  second.businessName = 'Vega Mobile Repair';
+
+  store.selectProfile(store.state.profiles[0].id);
+  assert.equal(store.state.draft.billTo, '', 'a half-written invoice must not follow the switch');
+  assert.equal(store.state.view, 'jobs');
+});
+
+test('a mechanic cannot be removed down to none', () => {
+  const p = fresh();
+  store.deleteProfile(p.id);
+  assert.equal(store.state.profiles.length, 1, 'the app always needs one mechanic to invoice as');
+});
+
+test('removing a mechanic takes their invoices with them', () => {
+  const first = fresh();
+  store.state.invoices.push({
+    id: 'x', profileId: first.id, number: 1001, status: 'Sent', total: 1, job: { billTo: 'A' },
+  });
+  store.addProfile();
+
+  store.deleteProfile(first.id);
+  assert.equal(store.state.profiles.length, 1);
+  assert.equal(store.state.invoices.length, 0, 'orphan invoices would show under the wrong name');
+});
+
+test('line-item helpers add and remove rows', () => {
+  fresh();
+  store.addPart();
+  store.addPart();
+  store.state.draft.parts[0].desc = 'Starter';
+  store.removePart(1);
+  assert.equal(store.state.draft.parts.length, 1);
+  assert.equal(store.state.draft.parts[0].desc, 'Starter');
+
+  store.addExtra();
+  assert.equal(store.state.draft.extras.length, 1);
+  store.removeExtra(0);
+  assert.equal(store.state.draft.extras.length, 0);
+});
+
+test('currentInvoice() previews an unsaved draft without saving it', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.laborHours = 2;
+
+  const preview = store.currentInvoice();
+  assert.equal(preview.id, 'draft');
+  assert.equal(preview.number, 1001);
+  assert.equal(preview.total, 250);
+  assert.equal(store.state.invoices.length, 0, 'previewing is not saving');
+});
+
+test('an offline store never calls the cloud', async () => {
+  // `configured` is false under the stub, so every guarded action must be a no-op rather than
+  // throwing on a missing Supabase URL.
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+
+  store.saveInvoice();
+  await store.syncNow();
+  await store.refreshInbox();
+  store.touchProfile();
+
+  assert.equal(store.state.invoices.length, 1, 'the invoice still saves locally');
+  assert.equal(store.state.cloudStatus, '', 'and nothing claims to have reached the cloud');
+});

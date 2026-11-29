@@ -1,0 +1,137 @@
+/**
+ * The queue: texts waiting to become invoices, then invoices already written.
+ *
+ * This is the screen the team opens in the morning. Its one job is to answer "what needs doing",
+ * so a waiting text is the biggest thing on it and everything else is subordinate.
+ */
+
+import { computed } from '../../vendor/vue.esm-browser.prod.js';
+import * as store from '../store.js';
+import { money } from '../core.js';
+
+export default {
+  setup() {
+    const state = store.state;
+
+    /** Group the queue by mechanic, because the texts for one job arrive as several messages. */
+    const groups = computed(() => {
+      const byKey = new Map();
+      for (const m of state.inbox) {
+        const key = m.mechanic_id || m.from_phone;
+        if (!byKey.has(key)) {
+          const p = state.profiles.find((x) => x.id === m.mechanic_id);
+          byKey.set(key, {
+            key,
+            name: p ? p.businessName : 'Unknown number',
+            phone: m.from_phone,
+            known: !!p,
+            messages: [],
+          });
+        }
+        byKey.get(key).messages.push(m);
+      }
+      // Oldest message first within a group: that is the order the mechanic said things in.
+      for (const g of byKey.values()) g.messages.reverse();
+      return [...byKey.values()];
+    });
+
+    const invoices = computed(() => store.invoicesForProfile());
+    const selectedCount = computed(() => state.selectedMessages.length);
+
+    const when = (iso) => new Date(iso).toLocaleString([], {
+      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    });
+
+    const toggle = (id) => {
+      const at = state.selectedMessages.indexOf(id);
+      if (at === -1) state.selectedMessages.push(id);
+      else state.selectedMessages.splice(at, 1);
+    };
+
+    const selectGroup = (group) => {
+      const ids = group.messages.map((m) => m.id);
+      const allOn = ids.every((id) => state.selectedMessages.includes(id));
+      state.selectedMessages = allOn
+        ? state.selectedMessages.filter((id) => !ids.includes(id))
+        : [...new Set([...state.selectedMessages, ...ids])];
+    };
+
+    return {
+      state, groups, invoices, selectedCount, when, toggle, selectGroup, money,
+      profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
+      draftFromSelected: store.draftFromSelected,
+      ignoreSelected: store.ignoreSelected,
+      refreshInbox: store.refreshInbox,
+      startNew: store.startNew,
+      openInvoice: store.openInvoice,
+    };
+  },
+
+  template: `
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <h2>Jobs waiting <span v-if="state.inbox.length" class="count">{{ state.inbox.length }}</span></h2>
+          <button class="btn link" @click="refreshInbox">Refresh</button>
+        </div>
+
+        <p v-if="!state.signedIn" class="note">Sign in to see texts from mechanics.</p>
+
+        <p v-else-if="!groups.length" class="note">
+          Nothing waiting. When a mechanic texts (385) 438-8995, the job shows up here.
+        </p>
+
+        <template v-else>
+          <div v-for="group in groups" :key="group.key" class="job-group">
+            <div class="job-group-head">
+              <button class="btn link strong" @click="selectGroup(group)">
+                {{ group.name }}
+              </button>
+              <span v-if="!group.known" class="tag warn">{{ group.phone }} — not set up</span>
+            </div>
+
+            <label v-for="m in group.messages" :key="m.id" class="msg">
+              <input type="checkbox" :checked="state.selectedMessages.includes(m.id)"
+                     @change="toggle(m.id)">
+              <span class="msg-body">
+                <span class="msg-when">{{ when(m.received_at) }}</span>
+                <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
+                <span v-if="(m.media || []).length" class="tag">
+                  {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div class="actions sticky-actions">
+            <button class="btn primary" :disabled="!selectedCount || state.busy === 'draft'"
+                    @click="draftFromSelected">
+              {{ state.busy === 'draft' ? 'Drafting…' : 'Draft invoice' + (selectedCount ? ' (' + selectedCount + ')' : '') }}
+            </button>
+            <button class="btn" :disabled="!selectedCount" @click="ignoreSelected">Not a job</button>
+          </div>
+        </template>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Invoices</h2>
+          <button class="btn" @click="startNew">Start blank invoice</button>
+        </div>
+
+        <p v-if="!invoices.length" class="note">No invoices yet for {{ profileName(state.currentId) }}.</p>
+
+        <table v-else class="list">
+          <tbody>
+            <tr v-for="inv in invoices" :key="inv.id" @click="openInvoice(inv.id)">
+              <td class="num">#{{ inv.number }}</td>
+              <td class="who">{{ inv.job.billTo || '—' }}</td>
+              <td><span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span></td>
+              <td class="amt">{{ money(inv.total) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `,
+};
