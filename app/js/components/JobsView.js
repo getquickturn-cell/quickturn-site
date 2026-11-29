@@ -57,8 +57,11 @@ export default {
     };
 
     return {
-      state, groups, invoices, selectedCount, when, toggle, selectGroup, money,
-      clearSelection: () => { state.selectedMessages = []; },
+      state, groups, invoices, selectedCount, when, money,
+      // Changing the selection invalidates whatever the last attempt complained about.
+      toggle: (id) => { state.queueError = ''; toggle(id); },
+      selectGroup: (group) => { state.queueError = ''; selectGroup(group); },
+      clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
@@ -72,9 +75,14 @@ export default {
     <div class="stack">
       <div class="card">
         <div class="card-head">
-          <h2>Jobs waiting <span v-if="state.inbox.length" class="count">{{ state.inbox.length }}</span></h2>
+          <h2>
+            Jobs waiting <span v-if="state.inbox.length" class="count">{{ state.inbox.length }}</span>
+            <span class="scope">from every mechanic</span>
+          </h2>
           <button class="btn link" @click="refreshInbox">Refresh</button>
         </div>
+
+        <p v-if="state.queueError" class="note warn">{{ state.queueError }}</p>
 
         <p v-if="!state.signedIn" class="note">Sign in to see texts from mechanics.</p>
 
@@ -109,7 +117,7 @@ export default {
 
       <div class="card">
         <div class="card-head">
-          <h2>Invoices</h2>
+          <h2>Invoices <span class="scope">{{ profileName(state.currentId) }} only</span></h2>
           <button class="btn" @click="startNew">Start blank invoice</button>
         </div>
 

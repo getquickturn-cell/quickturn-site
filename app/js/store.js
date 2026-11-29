@@ -40,6 +40,7 @@ export const state = reactive({
 
   busy: '',          // a label while a long action runs, so buttons can disable themselves
   toast: '',
+  queueError: '',    // why the selected texts cannot be drafted — stays until it is resolved
   cloudStatus: '',
   sendStatus: '',
 });
@@ -433,24 +434,41 @@ export async function draftWithAI(notes = '') {
 
 /** Draft from the texts checked in the queue, switching mechanic if the texts identify one. */
 export async function draftFromSelected() {
+  state.queueError = '';
   if (!state.selectedMessages.length) { toast('Check the texts for one job first'); return; }
 
   const messages = state.inbox.filter((m) => state.selectedMessages.includes(m.id));
-  const mechanicId = messages.map((m) => m.mechanic_id).find(Boolean);
 
-  if (mechanicId && state.profiles.some((p) => p.id === mechanicId)) {
-    if (mechanicId !== state.currentId) {
-      state.currentId = mechanicId;
-      state.draft = blankJob(today());
-      state.editingId = null;
-    }
-  } else if (!mechanicId) {
-    toast('Unknown number — pick the right mechanic in Settings first');
+  /**
+   * Which mechanic these texts came from decides the rates the job is billed at, so it has to be
+   * exactly one known mechanic. The previous version guessed — it took the first non-null
+   * mechanic_id and carried on regardless, which priced the job at whoever happened to be
+   * selected in three separate cases. Wrong rates on a customer's invoice are not recoverable
+   * once it has been sent, so each case now stops and says what to do.
+   */
+  const senders = [...new Set(messages.map((m) => m.mechanic_id || `unknown:${m.from_phone}`))];
+  if (senders.length > 1) {
+    state.queueError = 'Those texts are from different mechanics. Pick one mechanic’s texts, '
+      + 'since one invoice bills one business at their own rates.';
+    return;
   }
 
+  const mechanicId = messages[0].mechanic_id;
+  if (!mechanicId || !state.profiles.some((p) => p.id === mechanicId)) {
+    state.queueError = `${messages[0].from_phone} isn’t set up as a mechanic yet, so there are `
+      + 'no rates to bill this job at. Add that number to a mechanic in Settings, then draft.';
+    return;
+  }
+
+  // A job started from the queue is always a new job, never merged into whatever was left on
+  // screen — applyDraft only fills blanks, so leftovers from a previous job would survive.
+  state.currentId = mechanicId;
+  state.draft = blankJob(today());
+  state.editingId = null;
   state.draftMessageIds = messages.map((m) => m.id);
   state.photos = [];
   state.questions = [];
+  state.sendStatus = '';
   await draftWithAI('');
 }
 
@@ -458,6 +476,7 @@ export async function ignoreSelected() {
   if (!state.selectedMessages.length) { toast('Check some texts first'); return; }
   const ids = state.selectedMessages.slice();
   state.selectedMessages = [];
+  state.queueError = '';
   await guard('ignore', () => cloud.ignoreMessages(ids));
   await refreshInbox();
   toast('Moved out of the queue');

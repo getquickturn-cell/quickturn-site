@@ -242,6 +242,10 @@ body {
 
 .opt { color: var(--muted); font-weight: 400; font-size: 13px; }
 
+/* States what a list covers. The queue spans every mechanic and the invoice list spans one, and
+   nothing on screen said so — which reads as a bug until somebody explains it. */
+.scope { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+
 .tag {
   display: inline-block;
   padding: 2px 8px;

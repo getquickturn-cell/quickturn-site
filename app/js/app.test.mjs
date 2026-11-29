@@ -387,6 +387,71 @@ test('currentInvoice() previews an unsaved draft without saving it', () => {
   assert.equal(store.state.invoices.length, 0, 'previewing is not saving');
 });
 
+/**
+ * Which mechanic a queued job belongs to decides the rates it bills at, so drafting must refuse
+ * anything it cannot attribute to exactly one known mechanic. Each case below used to proceed
+ * and price the job at whoever happened to be selected — silently, in two of the three.
+ */
+function withInbox(messages) {
+  const first = fresh();
+  store.state.signedIn = true;
+  store.state.inbox = messages;
+  store.state.selectedMessages = messages.map((m) => m.id);
+  return first;
+}
+
+test('drafting refuses texts from two different mechanics', async () => {
+  const first = withInbox([
+    { id: 1, mechanic_id: 'mech-a', from_phone: '+13035551234', body: 'starter', media: [] },
+    { id: 2, mechanic_id: 'mech-b', from_phone: '+13035559999', body: 'brakes', media: [] },
+  ]);
+
+  await store.draftFromSelected();
+
+  assert.match(store.state.queueError, /different mechanics/);
+  assert.equal(store.state.currentId, first.id, 'the selected mechanic is left alone');
+  assert.deepEqual(store.state.draftMessageIds, [], 'nothing was sent for drafting');
+});
+
+test('drafting refuses a number that is not set up as a mechanic', async () => {
+  // This is the case that was completely silent: a mechanic_id with no matching local profile
+  // missed both branches of the old condition, so it drafted at the wrong mechanic's rates.
+  const first = withInbox([
+    { id: 1, mechanic_id: 'not-a-local-profile', from_phone: '+13035551234', body: 'starter', media: [] },
+  ]);
+
+  await store.draftFromSelected();
+
+  assert.match(store.state.queueError, /isn’t set up as a mechanic/);
+  assert.match(store.state.queueError, /\+13035551234/, 'names the number so it can be added');
+  assert.equal(store.state.currentId, first.id);
+  assert.deepEqual(store.state.draftMessageIds, []);
+});
+
+test('drafting refuses an unmatched number', async () => {
+  const first = withInbox([
+    { id: 1, mechanic_id: null, from_phone: '+13035557777', body: 'starter', media: [] },
+  ]);
+
+  await store.draftFromSelected();
+
+  assert.match(store.state.queueError, /no rates to bill this job at/);
+  assert.equal(store.state.currentId, first.id);
+  assert.deepEqual(store.state.draftMessageIds, []);
+});
+
+test('changing the selection clears a previous refusal', async () => {
+  withInbox([
+    { id: 1, mechanic_id: null, from_phone: '+13035557777', body: 'starter', media: [] },
+  ]);
+  await store.draftFromSelected();
+  assert.ok(store.state.queueError);
+
+  store.state.selectedMessages = [];
+  store.state.queueError = '';
+  assert.equal(store.state.queueError, '');
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.
