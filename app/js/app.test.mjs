@@ -118,6 +118,41 @@ test('no CSS class is both a standalone rule and a modifier on another class', a
   }
 });
 
+/**
+ * Every class a template uses must have a rule somewhere in app.css.
+ *
+ * Written after deleting 122 lines of stylesheet by accident — a scripted edit that sliced
+ * between two section markers took the whole Buttons section with it. Every test still passed
+ * and it shipped: unstyled buttons on the live app, found only because a screenshot looked odd.
+ *
+ * There is no build step and no CSS tooling here, so nothing else notices a missing rule.
+ */
+test('every class used in a template is defined in app.css', async () => {
+  const css = await readFile(join(here, '..', 'app.css'), 'utf8');
+  const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][\w-]*)/g)].map((m) => m[1]));
+
+  const dir = join(here, 'components');
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.js'));
+
+  // Set by script or by Vue, never written as a literal class in the markup.
+  const runtimeOnly = new Set(['on', 'locked', 'filled', 'next']);
+
+  const missing = [];
+  for (const file of files) {
+    const source = await readFile(join(dir, file), 'utf8');
+    const template = source.match(/template:\s*`([\s\S]*?)`,?\s*\n\};/)[1];
+
+    // Static class attributes only. `:class="{...}"` holds an expression, not class names.
+    for (const m of template.matchAll(/(?<![:\w-])class="([^"{}]+)"/g)) {
+      for (const cls of m[1].split(/\s+/).filter(Boolean)) {
+        if (!defined.has(cls) && !runtimeOnly.has(cls)) missing.push(`${file}: .${cls}`);
+      }
+    }
+  }
+
+  assert.deepEqual(missing, [], `classes used with no rule in app.css:\n  ${missing.join('\n  ')}`);
+});
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
