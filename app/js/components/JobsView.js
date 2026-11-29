@@ -63,12 +63,19 @@ export default {
       else state.selectedMessages.splice(at, 1);
     };
 
+    /**
+     * Tapping a mechanic's name takes all of their waiting texts.
+     *
+     * On a locked group it replaces the selection rather than refusing, which is how you move to
+     * another mechanic now that there is no Clear button — one tap instead of unchecking first.
+     * A selection only ever holds one mechanic's texts, so all-or-nothing within the group is
+     * the whole of the behaviour.
+     */
     const selectGroup = (group) => {
       const ids = group.messages.map((m) => m.id);
+      if (locked(group)) { state.selectedMessages = ids; return; }
       const allOn = ids.every((id) => state.selectedMessages.includes(id));
-      state.selectedMessages = allOn
-        ? state.selectedMessages.filter((id) => !ids.includes(id))
-        : [...new Set([...state.selectedMessages, ...ids])];
+      state.selectedMessages = allOn ? [] : ids;
     };
 
     return {
@@ -76,7 +83,6 @@ export default {
       // Changing the selection invalidates whatever the last attempt complained about.
       toggle: (id) => { state.queueError = ''; toggle(id); },
       selectGroup: (group) => { state.queueError = ''; selectGroup(group); },
-      clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
@@ -109,11 +115,11 @@ export default {
           <div v-for="group in groups" :key="group.key" class="job-group"
                :class="{ locked: locked(group) }">
             <div class="job-group-head">
-              <button class="btn link strong" :disabled="locked(group)" @click="selectGroup(group)">
+              <button class="btn link strong" @click="selectGroup(group)">
                 {{ group.name }}
               </button>
               <span v-if="!group.known" class="tag warn">{{ group.phone }} — not set up</span>
-              <span v-if="locked(group)" class="scope">Clear the selection to pick these</span>
+              <span v-if="locked(group)" class="scope">Tap the name to switch to these</span>
             </div>
 
             <label v-for="m in group.messages" :key="m.id" class="msg">
@@ -161,7 +167,6 @@ export default {
               {{ selectedCount }} text{{ selectedCount > 1 ? 's' : '' }} selected
             </span>
             <div class="selbar-actions">
-              <button class="btn ghost-on-bar" @click="clearSelection">Clear</button>
               <button class="btn" @click="ignoreSelected">Not a job</button>
               <button class="btn primary" :disabled="state.busy === 'draft'" @click="draftFromSelected">
                 {{ state.busy === 'draft' ? 'Drafting…' : 'Draft invoice' }}

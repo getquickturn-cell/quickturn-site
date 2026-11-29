@@ -131,7 +131,12 @@ export function missingRequired(job) {
   const missing = [];
   if (!String(job.billTo || '').trim()) missing.push('who to bill');
   if (!String(job.work || '').trim()) missing.push('what was done');
-  if (!num(job.laborHours)) missing.push('labor hours');
+
+  // "labor hours or a flat price" — a job quoted as one agreed figure has no hours behind it,
+  // and demanding hours would block every invoice a mechanic bills that way.
+  const flatCharge = (job.extras || []).some((x) => num(x.amount));
+  if (!num(job.laborHours) && !flatCharge) missing.push('labor hours or a flat charge');
+
   if (!String(job.date || '').trim()) missing.push('job date');
   for (const part of (job.parts || [])) {
     if (String(part.desc || '').trim() && !num(part.cost)) {

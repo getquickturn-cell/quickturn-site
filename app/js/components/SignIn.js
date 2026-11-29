@@ -6,7 +6,7 @@
  * it opens in the mail app's built-in browser instead and the session lands nowhere useful.
  */
 
-import { onUnmounted, reactive, ref } from '../../vendor/vue.esm-browser.prod.js';
+import { computed, onUnmounted, reactive, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { redirectError } from '../cloud.js';
 
@@ -36,7 +36,21 @@ export default {
     const form = reactive({ email: '', code: '', stage: 'email', error: redirectError, busy: false });
     const resendIn = ref(0);
     const resent = ref(false);
+    const codeEl = ref(null);
     let timer = null;
+
+    /**
+     * How many digit cells to draw.
+     *
+     * Not a fixed number, because the project's OTP length is a dashboard setting between 6 and
+     * 10 and the app deliberately accepts any of them. Six cells to start, growing if the code
+     * turns out to be longer — rather than drawing ten boxes for a six-digit code, or six for an
+     * eight-digit one and looking like it will not fit.
+     */
+    const cellCount = computed(() => Math.min(Math.max(MIN_CODE, form.code.length), MAX_CODE));
+
+    /** Clicking anywhere on the cells focuses the one real input underneath them. */
+    const focusCode = () => codeEl.value && codeEl.value.focus();
 
     function startCooldown() {
       resendIn.value = RESEND_COOLDOWN;
@@ -107,7 +121,7 @@ export default {
 
     return {
       form, resendIn, resent, sendCode, verify, resend, changeEmail, onCodeInput,
-      maxCode: MAX_CODE, state: store.state,
+      codeEl, cellCount, focusCode, maxCode: MAX_CODE, state: store.state,
     };
   },
 
@@ -131,15 +145,27 @@ export default {
       </template>
 
       <template v-else>
-        <p class="note" :class="resent ? 'ok' : ''">
+        <p class="note ok">
           <template v-if="resent">New code sent to <b>{{ form.email }}</b>. The older one no longer works.</template>
           <template v-else>Code sent to <b>{{ form.email }}</b>.</template>
         </p>
 
         <div class="row">
-          <input v-model="form.code" inputmode="numeric" autocomplete="one-time-code"
-                 :maxlength="maxCode" placeholder="Code" class="code"
-                 @input="onCodeInput" @keyup.enter="verify">
+          <!-- One real input behind the cells, rather than a box per digit. Separate inputs
+               break pasting a code and break the phone's own SMS autofill, which are the two
+               ways anyone actually enters this. -->
+          <div class="code-field" @click="focusCode">
+            <input ref="codeEl" v-model="form.code" inputmode="numeric"
+                   autocomplete="one-time-code" :maxlength="maxCode" class="code-input"
+                   aria-label="Sign-in code" @input="onCodeInput" @keyup.enter="verify">
+            <div class="code-cells" aria-hidden="true">
+              <span v-for="i in cellCount" :key="i" class="code-cell"
+                    :class="{ filled: form.code[i - 1], next: i - 1 === form.code.length }">
+                {{ form.code[i - 1] || '' }}
+              </span>
+            </div>
+          </div>
+
           <button class="btn primary" :disabled="form.busy" @click="verify">
             {{ form.busy ? 'Checking…' : 'Sign in' }}
           </button>
