@@ -4,7 +4,7 @@
 // Secrets to set in Supabase (Edge Functions > Secrets):
 //   ANTHROPIC_API_KEY   your Anthropic API key (never put this in the website code)
 //   ALLOWED_EMAILS      comma-separated emails allowed to use it, e.g. getquickturn@gmail.com,danny@example.com
-//   ANTHROPIC_MODEL     optional; defaults to claude-sonnet-5-5
+//   ANTHROPIC_MODEL     optional; defaults to claude-opus-5. Must be one of KNOWN_MODELS below
 //   DEEPGRAM_API_KEY    turns texted voice memos into text
 //   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos
 // SUPABASE_URL and SUPABASE_ANON_KEY are provided by Supabase automatically.
@@ -54,16 +54,29 @@ const SCHEMA = {
           cost: { type: "number", description: "What the mechanic paid per item, before markup" },
         },
         required: ["desc", "qty", "cost"],
+        additionalProperties: false,
       },
     },
     extras: {
       type: "array",
-      items: { type: "object", properties: { desc: { type: "string" }, amount: { type: "number" } }, required: ["desc", "amount"] },
+      items: {
+        type: "object",
+        properties: { desc: { type: "string" }, amount: { type: "number" } },
+        required: ["desc", "amount"],
+        additionalProperties: false,
+      },
     },
     note: { type: "string", description: "Recommendations for future work" },
     questions: { type: "array", items: { type: "string" }, description: "Anything unclear the mechanic should confirm" },
   },
-  required: ["billTo", "work", "laborHours", "driveHours", "roadCall", "parts", "extras", "questions"],
+  // Strict tool use requires every property to be listed and no extras allowed. The model fills
+  // unknowns with "" or 0 rather than omitting them — the system prompt tells it to, and anything
+  // genuinely missing is reported in `questions` instead of guessed at.
+  required: [
+    "billTo", "billContact", "billAddress", "po", "date", "unit", "vehicle", "vin", "mileage",
+    "work", "laborHours", "driveHours", "roadCall", "parts", "extras", "note", "questions",
+  ],
+  additionalProperties: false,
 };
 
 const SYSTEM = `You turn a mobile diesel mechanic's job notes and parts-receipt photos into invoice data.
@@ -75,6 +88,19 @@ Rules:
 - Write "work" in plain, professional language a fleet manager would accept.
 - Always answer by calling the invoice_draft tool exactly once. Do not reply with plain text.
 - Voice memo transcripts and talk-to-text may mishear words. Fix obvious diesel-repair mishearings from context; if a number, part or customer name is doubtful, ask in "questions" instead of guessing.`;
+
+// Models QuickTurn is known to work against. Narrower than "models that exist": the request below
+// sends adaptive thinking and strict tool use, which older models reject.
+//
+// This list exists because of a real incident: the fallback here used to be `claude-sonnet-5-5`,
+// which is not a model. Any deploy where the ANTHROPIC_MODEL secret was unset or mistyped returned
+// 404 from Anthropic on every single draft, surfacing to the mechanic as a generic "couldn't draft
+// this" error with nothing in the logs pointing at the cause.
+const KNOWN_MODELS = ["claude-opus-5", "claude-opus-4-8", "claude-sonnet-5"];
+const MODEL = secret("ANTHROPIC_MODEL", "Anthropic Model") || "claude-opus-5";
+const MODEL_PROBLEM = KNOWN_MODELS.includes(MODEL)
+  ? ""
+  : `ANTHROPIC_MODEL is set to "${MODEL}", which QuickTurn doesn't recognise. Use one of: ${KNOWN_MODELS.join(", ")}.`;
 
 const MAX_IMAGES = 6;
 const MAX_IMAGE_B64 = 3_000_000; // ~2.2 MB per image after the app shrinks it
@@ -177,14 +203,28 @@ Deno.serve(async (req) => {
     // 3) Ask Claude, forcing the structured answer.
     const apiKey = secret("ANTHROPIC_API_KEY", "Anthropic API Key");
     if (!apiKey) return json({ error: "The AI key isn't set up yet (ANTHROPIC_API_KEY)." }, 500);
+    // Fail with the actual reason rather than letting Anthropic return a 404 we can't explain.
+    if (MODEL_PROBLEM) { console.error(MODEL_PROBLEM); return json({ error: MODEL_PROBLEM }, 500); }
     const ai = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
-        model: Deno.env.get("ANTHROPIC_MODEL") || "claude-sonnet-5-5",
-        max_tokens: 8000,
+        model: MODEL,
+        // max_tokens covers thinking *and* the answer together, so this needs more room than the
+        // invoice itself takes. Too low and a draft truncates mid-answer.
+        max_tokens: 16000,
+        // Set explicitly because the default differs by model: Opus 5 and Sonnet 5 think adaptively
+        // when this is omitted, Opus 4.8 doesn't think at all. Without it, changing ANTHROPIC_MODEL
+        // would quietly change how carefully invoices are drafted.
+        thinking: { type: "adaptive" },
         system: SYSTEM,
-        tools: [{ name: "invoice_draft", description: "Return the invoice data for this job.", input_schema: SCHEMA }],
+        tools: [{
+          name: "invoice_draft",
+          description: "Return the invoice data for this job.",
+          input_schema: SCHEMA,
+          // Guarantees the answer matches the schema exactly, instead of hoping the prompt holds.
+          strict: true,
+        }],
         tool_choice: { type: "auto" },
         messages: [{ role: "user", content }],
       }),
