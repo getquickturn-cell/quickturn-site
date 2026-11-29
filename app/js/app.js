@@ -21,18 +21,21 @@ const App = {
     const state = store.state;
     const profile = computed(() => store.profile());
 
-    const view = computed(() => {
-      if (state.view === 'settings') return 'SettingsView';
-      return state.view === 'review' ? 'ReviewView' : 'JobsView';
-    });
-
     /**
-     * The sign-in card sits above whichever screen is open rather than replacing it. Settings has
-     * to stay reachable while signed out — that is where a mechanic's rates and the local backup
-     * live, and neither needs an account — and an unsigned user can still write an invoice.
+     * Signed out, sign-in is the only thing on screen. The queue and the invoice list both need
+     * an account to do anything — showing them empty just invites clicking at dead controls.
+     *
+     * Settings stays reachable from the header, because the rates and the local backup live
+     * there and neither needs an account.
      */
     const needsSignIn = computed(() =>
       state.configured && !state.signedIn && state.view !== 'settings');
+
+    const view = computed(() => {
+      if (state.view === 'settings') return 'SettingsView';
+      if (needsSignIn.value) return 'SignIn';
+      return state.view === 'review' ? 'ReviewView' : 'JobsView';
+    });
 
     const waiting = computed(() => state.inbox.length);
 
@@ -46,6 +49,7 @@ const App = {
   template: `
     <header class="top">
       <button class="brand" @click="goJobs">
+        <img class="brand-mark" src="../media/quickturn-mark-56.png" alt="" width="28" height="28">
         QuickTurn
         <span v-if="waiting" class="count">{{ waiting }}</span>
       </button>
@@ -56,8 +60,7 @@ const App = {
       </div>
     </header>
 
-    <main class="page">
-      <SignIn v-if="needsSignIn" />
+    <main class="page" :class="{ 'page-center': needsSignIn }">
       <component :is="view" />
     </main>
 

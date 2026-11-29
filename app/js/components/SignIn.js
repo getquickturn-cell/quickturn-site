@@ -19,6 +19,16 @@ import { redirectError } from '../cloud.js';
  */
 const RESEND_COOLDOWN = 30;
 
+/**
+ * The range of code lengths Supabase can be configured to send.
+ *
+ * Email OTP length is a project setting, adjustable from 6 to 10 digits, and changing it in the
+ * dashboard does not tell the app. Accepting the range means the two can never disagree again —
+ * which they did: the app demanded 6 while the project was sending 8.
+ */
+const MIN_CODE = 6;
+const MAX_CODE = 10;
+
 export default {
   setup() {
     // A failed redirect is reported once, as the starting error, so the reason is visible rather
@@ -57,8 +67,22 @@ export default {
       startCooldown();
     }
 
+    /**
+     * Keep only digits as they type, so a code pasted out of an email with a stray space or a
+     * dash still goes through instead of being rejected as malformed.
+     */
+    function onCodeInput() {
+      form.code = form.code.replace(/\D/g, '').slice(0, MAX_CODE);
+    }
+
     async function verify() {
-      if (!/^\d{6}$/.test(form.code.trim())) { form.error = 'The code is six digits.'; return; }
+      // Deliberately not a fixed length. Supabase's OTP length is a project setting (6 to 10),
+      // and hardcoding 6 here while the project was set to 8 silently truncated the code at the
+      // input and failed every sign-in. Whatever the dashboard is set to, this accepts it.
+      if (!new RegExp(`^\\d{${MIN_CODE},${MAX_CODE}}$`).test(form.code)) {
+        form.error = `Enter the code from the email — ${MIN_CODE} to ${MAX_CODE} digits.`;
+        return;
+      }
       form.busy = true;
       form.error = '';
       const result = await store.verifyCode(form.email.trim(), form.code.trim());
@@ -81,7 +105,10 @@ export default {
       clearInterval(timer);
     }
 
-    return { form, resendIn, resent, sendCode, verify, resend, changeEmail, state: store.state };
+    return {
+      form, resendIn, resent, sendCode, verify, resend, changeEmail, onCodeInput,
+      maxCode: MAX_CODE, state: store.state,
+    };
   },
 
   template: `
@@ -93,7 +120,7 @@ export default {
       </p>
 
       <template v-else-if="form.stage === 'email'">
-        <p class="note">We'll email you a 6-digit code.</p>
+        <p class="note">We'll email you a sign-in code.</p>
         <div class="row">
           <input v-model="form.email" type="email" inputmode="email" autocomplete="email"
                  placeholder="you@email.com" @keyup.enter="sendCode()">
@@ -111,7 +138,8 @@ export default {
 
         <div class="row">
           <input v-model="form.code" inputmode="numeric" autocomplete="one-time-code"
-                 maxlength="6" placeholder="123456" class="code" @keyup.enter="verify">
+                 :maxlength="maxCode" placeholder="Code" class="code"
+                 @input="onCodeInput" @keyup.enter="verify">
           <button class="btn primary" :disabled="form.busy" @click="verify">
             {{ form.busy ? 'Checking…' : 'Sign in' }}
           </button>

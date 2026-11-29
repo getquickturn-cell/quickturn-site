@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>QuickTurn: invoicing for mobile diesel mechanics</title>
 <meta name="description" content="QuickTurn turns what you say after a road call into a finished invoice. Built for mobile diesel mechanics. Try it free.">
+
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/media/favicon-32.png">
+<link rel="apple-touch-icon" href="/media/apple-touch-icon.png">
+<meta name="theme-color" content="#F6F5F2">
+
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-SDN8X72FWK"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -61,6 +67,9 @@
   html { overflow-x: hidden; }
   .top .wrap { max-width: 1120px; display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; }
   .mark { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--brown); font-weight: 750; font-stretch: 112%; font-size: 22px; letter-spacing: -0.01em; }
+  /* The icon only. .mark already styles the wordmark in Archivo, so dropping in the full logo
+     image would put a second, differently-set "QuickTurn" on the page. */
+  .mark-icon { width: 30px; height: 30px; display: block; }
   .mark-dot { width: 34px; height: 34px; border-radius: 50%; background: var(--cream); border: 3px solid var(--charcoal); display: grid; place-items: center; font-size: 13px; font-weight: 800; color: var(--brown); }
   .btn {
     display: inline-block; text-decoration: none; font-weight: 700; font-size: 18px;
@@ -326,7 +335,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="mark" href="#" aria-label="QuickTurn home">QuickTurn</a>
+    <a class="mark" href="#" aria-label="QuickTurn home"><img class="mark-icon" src="/media/quickturn-mark-56.png" alt="" width="30" height="30">QuickTurn</a>
     <a class="btn btn-small js-try" href="#signup">Try it free</a>
   </div>
 </header>
