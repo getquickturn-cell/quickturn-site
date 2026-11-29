@@ -116,6 +116,26 @@ const MODEL_PROBLEM = KNOWN_MODELS.includes(MODEL)
   ? ""
   : `ANTHROPIC_MODEL is set to "${MODEL}", which QuickTurn doesn't recognise. Use one of: ${KNOWN_MODELS.join(", ")}.`;
 
+// The mechanic's local calendar date, used to resolve "today" and "yesterday" in job notes.
+//
+// This replaced a hardcoded UTC-7. Measured, that offset was wrong for exactly one hour a day and
+// only under daylight saving: a job finished between midnight and 1am local came out dated
+// yesterday. Narrow, but the job date is a required field on every invoice, and no fixed offset is
+// correct year-round — Mountain time is UTC-7 in winter and UTC-6 in summer. Asking Intl for the
+// date in a named zone is right in both.
+//
+// One timezone for now because all five pilot mechanics are in Utah. When that stops being true
+// this belongs on the mechanic's profile, not in the code.
+const MECHANIC_TZ = "America/Denver";
+
+function localDate(at: Date | number = Date.now()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: MECHANIC_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date(at));
+  const get = (type: string) => parts.find((x) => x.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
 const MAX_IMAGES = 6;
 const MAX_IMAGE_B64 = 3_000_000; // ~2.2 MB per image after the app shrinks it
 const OK_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
@@ -154,7 +174,14 @@ async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Prom
   const to = String(body.to ?? "").replace(/[^+\d]/g, "");
   if (!/^\+1\d{10}$/.test(to)) return json({ error: "That mechanic's phone number doesn't look right." }, 400);
   const png = String(body.png ?? "");
-  if (!png || png.length > 6_000_000) return json({ error: "The invoice image is missing or too large." }, 400);
+  // Twilio accepts up to 5MB of media, but carriers routinely degrade or silently drop an MMS over
+  // roughly 600KB. A large image is therefore accepted by Twilio and then never arrives, which is
+  // the worst failure shape: it looks sent. Cap it where delivery is actually reliable and tell the
+  // caller to compress instead. ~1.4MB of base64 is ~1MB of image, generous for one invoice page.
+  if (!png) return json({ error: "The invoice image is missing." }, 400);
+  if (png.length > 1_400_000) {
+    return json({ error: "That invoice image is too large to text reliably. Send a smaller or more compressed image." }, 400);
+  }
   const text = String(body.text ?? "").slice(0, 600);
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   const h = { apikey: service, Authorization: `Bearer ${service}` };
@@ -182,6 +209,13 @@ async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Prom
     headers: { Authorization: "Basic " + btoa(`${sid}:${tok}`), "Content-Type": "application/x-www-form-urlencoded" }, body: form });
   const tj = await tw.json().catch(() => ({}));
   if (!tw.ok) { console.error("Twilio send failed", tw.status, JSON.stringify(tj).slice(0, 400)); return json({ error: `Texting failed: ${tj?.message ?? tw.status}` }, 502); }
+  // Leave a trail of what went out. Until the invoice row carries sent_at and the Twilio SID, this
+  // log is the only record of which invoices actually reached a mechanic — and the pilot is meant
+  // to report time from "done" to invoice, which needs a timestamp from somewhere.
+  console.log("Invoice texted", JSON.stringify({
+    invoiceId: String(body.invoiceId ?? "") || null, to, twilioSid: tj.sid, twilioStatus: tj.status,
+    bytes: bin.length, at: new Date().toISOString(),
+  }));
   return json({ sent: true, sid: tj.sid, status: tj.status });
 }
 
@@ -211,7 +245,7 @@ Deno.serve(async (req) => {
 
     // 2b) Optional: draft straight from texts in the Inbox (photos are fetched from Twilio here).
     let heard: string[] = [];
-    let sentOn = new Date(Date.now() - 7 * 3600_000).toISOString().slice(0, 10); // Mountain time, roughly
+    let sentOn = localDate();
     const ids = Array.isArray(body?.messageIds) ? body.messageIds.slice(0, 30).map(Number).filter(Boolean) : [];
     if (ids.length) {
       const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -221,7 +255,7 @@ Deno.serve(async (req) => {
       const rows = r.ok ? await r.json() : [];
       const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID"), tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
       const texts: string[] = [];
-      if (rows[0]?.received_at) sentOn = new Date(Date.parse(rows[0].received_at) - 7 * 3600_000).toISOString().slice(0, 10);
+      if (rows[0]?.received_at) sentOn = localDate(Date.parse(rows[0].received_at));
       for (const row of rows) {
         if (row.body) texts.push(row.body);
         for (const m of (row.media ?? [])) {
