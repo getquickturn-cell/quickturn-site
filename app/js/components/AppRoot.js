@@ -22,23 +22,28 @@ export default {
     const state = store.state;
 
     /**
-     * Signed out, sign-in is the only thing on screen. The queue and the invoice list both need
-     * an account to do anything — showing them empty just invites clicking at dead controls.
+     * Signed out of a configured project, sign-in is the whole app — no queue, no invoice list,
+     * and no header controls either.
      *
-     * Settings stays reachable from the header, because the rates and the local backup live
-     * there and neither needs an account.
+     * Settings used to stay reachable, on the reasoning that rates and the local backup do not
+     * need an account. That was wrong in a way that costs more than the convenience: renaming a
+     * profile while signed out makes it count as real local data, and the next sign-in uploads
+     * it to the shared cloud as a new mechanic. A signed-out mechanic picker is meaningless on
+     * top of that — there is no account for "invoicing as" to mean anything against.
+     *
+     * With no project configured at all the app is a local invoice builder and everything stays
+     * available, because there is no cloud to pollute and nothing to sign in to.
      */
-    const needsSignIn = computed(() =>
-      state.configured && !state.signedIn && state.view !== 'settings');
+    const signedOut = computed(() => state.configured && !state.signedIn);
 
     const view = computed(() => {
+      if (signedOut.value) return 'SignIn';
       if (state.view === 'settings') return 'SettingsView';
-      if (needsSignIn.value) return 'SignIn';
       return state.view === 'review' ? 'ReviewView' : 'JobsView';
     });
 
     return {
-      state, view, needsSignIn,
+      state, view, signedOut,
       // Switching mechanic is one of the most frequent actions during the pilot — the team checks
       // invoices across five of them — so it belongs in the header, not buried in Settings.
       pickProfile: (event) => store.selectProfile(event.target.value),
@@ -54,7 +59,7 @@ export default {
         QuickTurn
       </button>
 
-      <div class="top-right">
+      <div v-if="!signedOut" class="top-right">
         <span v-if="state.cloudStatus" class="cloud">{{ state.cloudStatus }}</span>
 
         <!-- Who the next invoice bills as. A native select so the phone shows its own picker
@@ -76,7 +81,7 @@ export default {
       </div>
     </header>
 
-    <main class="page" :class="{ 'page-center': needsSignIn }">
+    <main class="page" :class="{ 'page-center': signedOut }">
       <component :is="view" />
     </main>
 

@@ -227,6 +227,9 @@ export async function verifyCode(email, code) {
 
 export function signOut() {
   cloud.signOut();
+  // Back to the queue, so signing out from Settings does not leave that screen behind the
+  // sign-in card — and so the next sign-in lands somewhere sensible.
+  state.view = 'jobs';
   toast('Signed out');
 }
 

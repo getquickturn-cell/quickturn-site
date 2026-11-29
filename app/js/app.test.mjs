@@ -468,6 +468,52 @@ test('changing the selection clears a previous refusal', async () => {
   assert.equal(store.state.queueError, '');
 });
 
+test('signed out of a configured project, sign-in is the only screen', async () => {
+  const AppRoot = (await import('./components/AppRoot.js')).default;
+  fresh();
+  const root = AppRoot.setup();
+
+  store.state.configured = true;
+  store.state.signedIn = false;
+
+  store.state.view = 'jobs';
+  assert.equal(root.view.value, 'SignIn');
+  assert.equal(root.signedOut.value, true, 'the header controls hide on this');
+
+  // Settings must not be a way around it: a profile renamed while signed out counts as real
+  // local data, and the next sign-in uploads it to the shared cloud as a new mechanic.
+  store.state.view = 'settings';
+  assert.equal(root.view.value, 'SignIn');
+
+  store.state.signedIn = true;
+  assert.equal(root.view.value, 'SettingsView');
+  assert.equal(root.signedOut.value, false);
+});
+
+test('with no project configured the app stays fully usable offline', async () => {
+  // Nothing to sign in to and no cloud to pollute, so every screen stays reachable.
+  const AppRoot = (await import('./components/AppRoot.js')).default;
+  fresh();
+  const root = AppRoot.setup();
+
+  store.state.configured = false;
+  store.state.signedIn = false;
+
+  store.state.view = 'jobs';
+  assert.equal(root.view.value, 'JobsView');
+  store.state.view = 'settings';
+  assert.equal(root.view.value, 'SettingsView');
+  assert.equal(root.signedOut.value, false);
+});
+
+test('signing out returns to the queue', () => {
+  fresh();
+  store.state.view = 'settings';
+  store.signOut();
+  assert.equal(store.state.view, 'jobs',
+    'otherwise Settings sits behind the sign-in card and reappears on the next sign-in');
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.
