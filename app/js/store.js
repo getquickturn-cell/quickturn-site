@@ -167,7 +167,17 @@ function queueMechanic(p) {
   mechTimers[p.id] = setTimeout(() => guard('mechanic', () => cloud.saveMechanic(p)), 700);
 }
 
+/**
+ * When a profile field was last edited.
+ *
+ * A pull replaces `state.profiles` wholesale with the cloud's copy. Doing that between a
+ * keystroke and the 700ms debounced save would throw away the characters just typed and make
+ * the field jump, so the poll leaves profiles alone while someone is still typing.
+ */
+let lastProfileEdit = 0;
+
 export function touchProfile() {
+  lastProfileEdit = Date.now();
   persist();
   queueMechanic(profile());
 }
@@ -179,6 +189,9 @@ export function touchProfile() {
  * nothing happening. One helper so the spinners on Refresh and Sync cannot drift apart.
  */
 export const SPIN_MS = 450;
+
+/** How long after a keystroke a background pull holds off replacing profiles. */
+const EDIT_GRACE_MS = 5000;
 
 export async function atLeast(ms, work) {
   const startedAt = Date.now();
@@ -193,21 +206,12 @@ export async function atLeast(ms, work) {
 /**
  * Pull everything down from the cloud and merge.
  *
- * This is the only thing that refreshes invoices and profiles — the 60-second poll covers the
- * inbox alone. So with two people working the same queue, this button is how one of them sees
- * the other's edits without reloading.
- *
- * `announce` reports the outcome, because a sync that changes nothing and a sync that failed to
- * run look identical otherwise. Boot syncs silently.
+ * Runs on boot and then on the background poll, so one person's invoice edits reach the others
+ * without anyone pressing anything. There used to be a Sync button for this; a button is the
+ * wrong answer to "the data is stale", because it only helps the person who thought to press it.
  */
-export async function syncNow({ announce = false } = {}) {
+export async function syncNow() {
   if (!state.signedIn) return;
-
-  const fingerprint = () => JSON.stringify([
-    state.invoices.map((i) => [i.id, i.number, i.total, i.status]).sort(),
-    state.profiles.map((p) => p.id).sort(),
-  ]);
-  const before = fingerprint();
 
   try {
     const result = await cloud.pull(state);
@@ -224,11 +228,9 @@ export async function syncNow({ announce = false } = {}) {
       persist();
     }
     await refreshInbox();
-    if (announce) toast(before === fingerprint() ? 'Already up to date' : 'Synced — invoices updated');
   } catch (err) {
     console.error(err);
     state.cloudStatus = 'Offline — saved in this browser only';
-    if (announce) toast('Could not reach the cloud');
   }
 }
 
@@ -655,10 +657,15 @@ export async function boot() {
   if (state.signedIn && !state.email) cloud.loadEmail();
   if (state.signedIn) await syncNow();
 
-  // Poll while the tab is visible: a mechanic's text should appear in the queue without a reload.
+  // Poll while the tab is visible, so a mechanic's text and a teammate's invoice edits both
+  // appear without a reload.
   setInterval(() => {
     if (!state.signedIn || document.hidden) return;
-    refreshInbox();
+
+    // Mid-edit, take the inbox only: a full pull would replace the profile being typed into.
+    if (Date.now() - lastProfileEdit < EDIT_GRACE_MS) refreshInbox();
+    else syncNow();
+
     if (pendingRetry) guard('push', () => cloud.saveAll(state.profiles, state.invoices));
   }, 60000);
 }

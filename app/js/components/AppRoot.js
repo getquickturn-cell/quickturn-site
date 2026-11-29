@@ -15,6 +15,9 @@ import ReviewView from './ReviewView.js';
 import SettingsView from './SettingsView.js';
 import SignIn from './SignIn.js';
 
+/** Sentinel for the picker's last entry, which adds a mechanic rather than selecting one. */
+const ADD_MECHANIC = '__add__';
+
 export default {
   components: { InvoicePaper, JobsView, ReviewView, SettingsView, SignIn },
 
@@ -43,10 +46,18 @@ export default {
     });
 
     return {
-      state, view, signedOut,
+      state, view, signedOut, addValue: ADD_MECHANIC,
       // Switching mechanic is one of the most frequent actions during the pilot — the team checks
       // invoices across five of them — so it belongs in the header, not buried in Settings.
-      pickProfile: (event) => store.selectProfile(event.target.value),
+      // Adding one rides along in the same menu: it is the same question, "which mechanic".
+      pickProfile: (event) => {
+        const chosen = event.target.value;
+        // Reset the select first, or it keeps showing "Add a mechanic" while a real profile is
+        // loading underneath it.
+        event.target.value = state.currentId;
+        if (chosen === ADD_MECHANIC) store.addProfile();
+        else store.selectProfile(chosen);
+      },
       openSettings: () => { state.view = 'settings'; },
       goJobs: () => { state.view = 'jobs'; },
     };
@@ -69,6 +80,8 @@ export default {
           <span class="sr-only">Invoicing as</span>
           <select :value="state.currentId" @change="pickProfile">
             <option v-for="p in state.profiles" :key="p.id" :value="p.id">{{ p.businessName }}</option>
+            <option disabled>──────────</option>
+            <option :value="addValue">+ Add a mechanic</option>
           </select>
         </label>
 
