@@ -60,7 +60,8 @@ export default {
       </button>
 
       <div v-if="!signedOut" class="top-right">
-        <span v-if="state.cloudStatus" class="cloud">{{ state.cloudStatus }}</span>
+        <!-- Only ever a problem: success says nothing. -->
+        <span v-if="state.cloudStatus" class="cloud" role="status">{{ state.cloudStatus }}</span>
 
         <!-- Who the next invoice bills as. A native select so the phone shows its own picker
              rather than a hand-built menu that has to be taught to close. -->

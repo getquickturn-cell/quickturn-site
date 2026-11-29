@@ -41,6 +41,13 @@ export const state = reactive({
   busy: '',          // a label while a long action runs, so buttons can disable themselves
   toast: '',
   queueError: '',    // why the selected texts cannot be drafted — stays until it is resolved
+  /**
+   * Shown in the header only when there is something to act on.
+   *
+   * It used to narrate success too — "saved", "synced" — which is the state the app is in
+   * essentially all the time, so it told you nothing and trained you to ignore the one place a
+   * real failure would appear. Success now says nothing; problems persist until they clear.
+   */
   cloudStatus: '',
   sendStatus: '',
 });
@@ -139,14 +146,15 @@ let pendingRetry = false;
 
 async function guard(label, fn) {
   if (!state.signedIn) return;
-  state.cloudStatus = 'saving…';
   try {
     await fn();
-    state.cloudStatus = 'saved';
+    // Nothing on success, not even a flash of "saving…": these fire on a debounced keystroke
+    // and the flicker is the noise the status line is meant to cut through.
+    state.cloudStatus = '';
     pendingRetry = false;
   } catch (err) {
     console.error(label, err);
-    state.cloudStatus = 'save failed — will retry';
+    state.cloudStatus = 'Not saved to the cloud — retrying';
     pendingRetry = true;
   }
 }
@@ -166,12 +174,11 @@ export function touchProfile() {
 
 export async function syncNow() {
   if (!state.signedIn) return;
-  state.cloudStatus = 'syncing…';
+
   try {
     const result = await cloud.pull(state);
-    if (result.uploaded) {
-      state.cloudStatus = 'uploaded this browser’s data';
-    } else if (result.profiles) {
+    state.cloudStatus = '';
+    if (!result.uploaded && result.profiles) {
       state.profiles = result.profiles;
       state.invoices = result.invoices;
       if (!state.profiles.some((p) => p.id === state.currentId)) {
@@ -181,14 +188,11 @@ export async function syncNow() {
         state.editingId = null;
       }
       persist();
-      state.cloudStatus = 'synced';
-    } else {
-      state.cloudStatus = 'synced';
     }
     await refreshInbox();
   } catch (err) {
     console.error(err);
-    state.cloudStatus = 'offline — saving in this browser';
+    state.cloudStatus = 'Offline — saved in this browser only';
   }
 }
 

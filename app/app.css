@@ -75,7 +75,16 @@ body {
 .brand-mark { width: 34px; height: 34px; display: block; }
 
 .top-right { display: flex; align-items: center; gap: 10px; }
-.cloud { font-size: 13px; opacity: 0.7; }
+/* Amber, because this only ever appears when something failed or went offline. A neutral grey
+   would read as ordinary status, which is exactly what it no longer is. */
+.cloud {
+  font-size: 13px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-weight: 600;
+}
 
 /* Header links sit on the dark bar, so they cannot inherit the light-background hover colour —
    that turned the Settings link near-black on near-black and read as the text vanishing. */
@@ -468,6 +477,24 @@ input:focus, textarea:focus {
   padding: 10px 12px;
   margin-bottom: 10px;
 }
+/* Fixed width so swapping the label for the spinner does not shift the heading beside it. */
+.refresh { min-width: 62px; display: inline-flex; justify-content: center; }
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--line);
+  border-top-color: var(--muted);
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2s; }
+}
+
 .job-group-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 /* Another mechanic's texts while a selection is open. Dimmed rather than hidden: the job is

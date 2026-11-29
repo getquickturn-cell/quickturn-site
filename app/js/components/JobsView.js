@@ -5,13 +5,36 @@
  * so a waiting text is the biggest thing on it and everything else is subordinate.
  */
 
-import { computed } from '../../vendor/vue.esm-browser.prod.js';
+import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { money } from '../core.js';
+
+/**
+ * How long the refresh spinner stays up at minimum.
+ *
+ * The request usually returns in well under a tenth of a second, which looks exactly like
+ * nothing happening. Holding the spinner briefly is the difference between "the button is
+ * broken" and "there is nothing new".
+ */
+const MIN_SPIN_MS = 450;
 
 export default {
   setup() {
     const state = store.state;
+    const refreshing = ref(false);
+
+    async function refresh() {
+      if (refreshing.value) return;
+      refreshing.value = true;
+      const startedAt = Date.now();
+      try {
+        await store.refreshInbox();
+      } finally {
+        const remaining = MIN_SPIN_MS - (Date.now() - startedAt);
+        if (remaining > 0) await new Promise((done) => setTimeout(done, remaining));
+        refreshing.value = false;
+      }
+    }
 
     /** Group the queue by mechanic, because the texts for one job arrive as several messages. */
     const groups = computed(() => {
@@ -80,13 +103,13 @@ export default {
 
     return {
       state, groups, invoices, selectedCount, when, money, selectedKey, locked,
+      refreshing, refresh,
       // Changing the selection invalidates whatever the last attempt complained about.
       toggle: (id) => { state.queueError = ''; toggle(id); },
       selectGroup: (group) => { state.queueError = ''; selectGroup(group); },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
-      refreshInbox: store.refreshInbox,
       startNew: store.startNew,
       openInvoice: store.openInvoice,
     };
@@ -100,7 +123,11 @@ export default {
             Jobs waiting <span v-if="state.inbox.length" class="count">{{ state.inbox.length }}</span>
             <span class="scope">from every mechanic</span>
           </h2>
-          <button class="btn link" @click="refreshInbox">Refresh</button>
+          <button class="btn link refresh" :disabled="refreshing" @click="refresh">
+            <span v-if="refreshing" class="spinner" aria-hidden="true"></span>
+            <span v-if="refreshing" class="sr-only">Refreshing</span>
+            <span v-else>Refresh</span>
+          </button>
         </div>
 
         <p v-if="state.queueError" class="note warn">{{ state.queueError }}</p>
