@@ -23,6 +23,13 @@
   --ok-ink: #14532d;
   --danger: #b91c1c;
   --radius: 12px;
+
+  /* Archivo matches getquickturn.com. The system stack behind it is what renders until the
+     webfont arrives, and what renders permanently if Google Fonts is blocked or offline. */
+  --font: "Archivo", ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+
+  /* One spacing value for the gap between every card, used by .wrap and .stack alike. */
+  --gap: 14px;
 }
 
 * { box-sizing: border-box; }
@@ -31,7 +38,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 16px/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font: 16px/1.5 var(--font);
   -webkit-text-size-adjust: 100%;
 }
 
@@ -64,8 +71,12 @@ body {
 }
 
 .top-right { display: flex; align-items: center; gap: 12px; }
-.top .btn.link { color: var(--accent-ink); opacity: 0.9; }
 .cloud { font-size: 13px; opacity: 0.7; }
+
+/* Header links sit on the dark bar, so they cannot inherit the light-background hover colour —
+   that turned the Settings link near-black on near-black and read as the text vanishing. */
+.top .btn.link { color: var(--accent-ink); opacity: 0.85; }
+.top .btn.link:hover { color: var(--accent-ink); opacity: 1; }
 
 .count {
   min-width: 22px;
@@ -79,8 +90,18 @@ body {
 
 /* ---------- Layout ---------- */
 
-.wrap { max-width: 720px; margin: 0 auto; padding: 16px 16px 64px; }
-.stack { display: flex; flex-direction: column; gap: 14px; }
+/* The sign-in card is a sibling of the screen's own .stack, not inside it, so .wrap has to supply
+   the same gap — otherwise the two sit flush against each other while everything below is spaced. */
+.wrap {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px 16px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.stack { display: flex; flex-direction: column; gap: var(--gap); }
 
 .card {
   background: var(--card);
