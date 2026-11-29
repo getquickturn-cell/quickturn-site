@@ -416,6 +416,11 @@ input.code {
 }
 .job-group-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+/* Another mechanic's texts while a selection is open. Dimmed rather than hidden: the job is
+   still waiting and still needs to be seen, it just cannot join this invoice. */
+.job-group.locked { opacity: 0.45; }
+.job-group.locked .msg { cursor: not-allowed; }
+
 .msg { display: flex; gap: 10px; margin: 8px 0 0; font-weight: 400; }
 .msg input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; }
 .msg-body { display: block; }

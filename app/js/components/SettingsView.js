@@ -110,7 +110,7 @@ export default {
           <label>Shop supplies <span class="opt">per job, 0 for none</span>
             <input v-model="profile.shopSupplies" inputmode="decimal" @input="touch">
           </label>
-          <label>Parts markup <span class="opt">%</span>
+          <label>Parts markup <span class="opt">% this mechanic adds to their cost</span>
             <input v-model="profile.partsMarkup" inputmode="decimal" @input="touch">
           </label>
           <label>Sales tax on parts <span class="opt">%</span>

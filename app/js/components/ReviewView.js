@@ -202,7 +202,13 @@ export default {
       <div class="card">
         <div class="card-head">
           <h2>Parts</h2>
-          <span class="note inline">Enter what the mechanic paid. QuickTurn adds {{ num(profile.partsMarkup) }}%.</span>
+          <span class="note inline">
+            Enter what {{ profile.businessName }} paid.
+            <template v-if="num(profile.partsMarkup)">
+              Their {{ num(profile.partsMarkup) }}% markup is added for you.
+            </template>
+            <template v-else>No markup is set for them.</template>
+          </span>
         </div>
 
         <div v-for="(part, i) in state.draft.parts" :key="i" class="part">

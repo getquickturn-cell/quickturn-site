@@ -38,6 +38,21 @@ export default {
     const invoices = computed(() => store.invoicesForProfile());
     const selectedCount = computed(() => state.selectedMessages.length);
 
+    /**
+     * Which mechanic the current selection belongs to, or null when nothing is picked.
+     *
+     * One invoice bills one business at their own rates, so a selection spanning two mechanics
+     * is never valid. Rather than let it be built and then rejected, the other groups lock
+     * while a selection is open — the rule is visible instead of being a message after the fact.
+     */
+    const selectedKey = computed(() => {
+      if (!state.selectedMessages.length) return null;
+      const first = state.inbox.find((m) => state.selectedMessages.includes(m.id));
+      return first ? (first.mechanic_id || first.from_phone) : null;
+    });
+
+    const locked = (group) => !!selectedKey.value && group.key !== selectedKey.value;
+
     const when = (iso) => new Date(iso).toLocaleString([], {
       month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
     });
@@ -57,7 +72,7 @@ export default {
     };
 
     return {
-      state, groups, invoices, selectedCount, when, money,
+      state, groups, invoices, selectedCount, when, money, selectedKey, locked,
       // Changing the selection invalidates whatever the last attempt complained about.
       toggle: (id) => { state.queueError = ''; toggle(id); },
       selectGroup: (group) => { state.queueError = ''; selectGroup(group); },
@@ -91,17 +106,19 @@ export default {
         </p>
 
         <template v-else>
-          <div v-for="group in groups" :key="group.key" class="job-group">
+          <div v-for="group in groups" :key="group.key" class="job-group"
+               :class="{ locked: locked(group) }">
             <div class="job-group-head">
-              <button class="btn link strong" @click="selectGroup(group)">
+              <button class="btn link strong" :disabled="locked(group)" @click="selectGroup(group)">
                 {{ group.name }}
               </button>
               <span v-if="!group.known" class="tag warn">{{ group.phone }} — not set up</span>
+              <span v-if="locked(group)" class="scope">Clear the selection to pick these</span>
             </div>
 
             <label v-for="m in group.messages" :key="m.id" class="msg">
               <input type="checkbox" :checked="state.selectedMessages.includes(m.id)"
-                     @change="toggle(m.id)">
+                     :disabled="locked(group)" @change="toggle(m.id)">
               <span class="msg-body">
                 <span class="msg-when">{{ when(m.received_at) }}</span>
                 <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
