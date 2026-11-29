@@ -1,0 +1,268 @@
+/**
+ * Tests for the invoice math. Run with: node --test app/js/
+ *
+ * These are the first automated checks on QuickTurn's money math. Each case is a job a mechanic
+ * could actually have, with the expected total worked out by hand in the comment, so a failure
+ * tells you which billing rule broke rather than just which number moved.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingRequired, money, normPhone, num,
+  today,
+} from './core.js';
+
+/** The default rates a new mechanic starts with. */
+const RATES = blankProfile('p1');
+
+const job = (overrides) => ({ ...blankJob('2026-11-19'), ...overrides });
+
+test('num() turns anything a form yields into a number', () => {
+  assert.equal(num('2.5'), 2.5);
+  assert.equal(num(''), 0);
+  assert.equal(num('about three'), 0);
+  assert.equal(num(null), 0);
+  assert.equal(num(undefined), 0);
+  assert.equal(num('$125'), 0, 'a dollar sign is not a number — the field should hold digits');
+  assert.equal(num('125.75'), 125.75);
+});
+
+test('cents() rounds half away from zero, including on credits', () => {
+  assert.equal(cents(55.4625), 55.46);
+  assert.equal(cents(55.465), 55.47);
+  assert.equal(cents(-0.005), -0.01, 'Math.round would give -0, flipping a credit to zero');
+  assert.equal(cents(279.99000000000004), 279.99);
+});
+
+test('money() formats with thousands separators and a leading minus', () => {
+  assert.equal(money(1468.26), '$1,468.26');
+  assert.equal(money(0), '$0.00');
+  assert.equal(money(-12), '-$12.00');
+  assert.equal(money(1000000), '$1,000,000.00');
+  assert.equal(money(999.5), '$999.50');
+});
+
+test('labor bills hours times the rate', () => {
+  // 2.5 hr x $125 = $312.50, nothing taxable.
+  const t = calc(RATES, job({ laborHours: 2.5 }));
+  assert.equal(t.subtotal, 312.5);
+  assert.equal(t.tax, 0);
+  assert.equal(t.total, 312.5);
+  assert.equal(t.lines.length, 1);
+  assert.equal(t.lines[0].tag, 'LABOR');
+  assert.equal(t.lines[0].taxable, false);
+});
+
+test('a full road-call job prices correctly end to end', () => {
+  //  labor  3.0 hr x $125        =  375.00
+  //  drive  1.5 hr x  $90        =  135.00
+  //  road call                    =  150.00
+  //  part   1 x ($612.00 + 25%)  =  765.00   (taxable)
+  //  subtotal                     = 1425.00
+  //  tax    $765.00 x 7.25%       =   55.46   (55.4625 rounded)
+  //  total                        = 1480.46
+  const t = calc(RATES, job({
+    laborHours: 3, driveHours: 1.5, roadCall: true,
+    parts: [{ desc: 'Starter, remanufactured', qty: 1, cost: 612 }],
+  }));
+  assert.equal(t.subtotal, 1425);
+  assert.equal(t.partsTotal, 765);
+  assert.equal(t.tax, 55.46);
+  assert.equal(t.total, 1480.46);
+  assert.deepEqual(t.lines.map((l) => l.tag), ['LABOR', 'DRIVE', 'CALL', 'PARTS']);
+});
+
+test('parts markup is applied per unit, then multiplied by quantity', () => {
+  // A parts counter quotes $19.99 + 25% = $24.9875, written as $24.99 each. Three of them is
+  // $74.97. Marking up the extended cost instead would give $74.96 — a cent the mechanic loses.
+  const t = calc(RATES, job({ parts: [{ desc: 'Air filter', qty: 3, cost: 19.99 }] }));
+  assert.equal(t.lines[0].rate, 24.99);
+  assert.equal(t.lines[0].amount, 74.97);
+  assert.equal(t.partsTotal, 74.97);
+});
+
+test('tax applies to parts only, never to labor or drive time', () => {
+  //  labor 1 hr x $125 = 125.00 (untaxed)
+  //  part  1 x ($100 + 25%) = 125.00 (taxed)
+  //  tax   $125 x 7.25% = 9.0625 -> 9.06
+  const t = calc(RATES, job({ laborHours: 1, parts: [{ desc: 'Sensor', qty: 1, cost: 100 }] }));
+  assert.equal(t.subtotal, 250);
+  assert.equal(t.tax, 9.06, 'tax base is the $125 part, not the $250 subtotal');
+  assert.equal(t.total, 259.06);
+});
+
+test('a fractional rate does not leave float dust in the total', () => {
+  // 93.33 x 3 is 279.99000000000004 in binary floating point. The stored total must be 279.99.
+  const t = calc({ ...RATES, laborRate: 93.33 }, job({ laborHours: 3 }));
+  assert.equal(t.subtotal, 279.99);
+  assert.equal(t.total, 279.99);
+  assert.equal(String(t.total), '279.99', 'the total is written to the database as-is');
+});
+
+test('blank rows the AI or the mechanic left behind are not line items', () => {
+  const t = calc(RATES, job({
+    laborHours: 1,
+    parts: [{ desc: '', qty: 1, cost: 0 }, { desc: 'Belt', qty: 1, cost: 40 }],
+    extras: [{ desc: '', amount: 0 }],
+  }));
+  assert.equal(t.lines.length, 2, 'one labor line and one real part');
+  assert.deepEqual(t.lines.map((l) => l.desc), ['Labor', 'Belt']);
+});
+
+test('a part with no description still bills if it has a cost', () => {
+  const t = calc(RATES, job({ parts: [{ desc: '', qty: 1, cost: 40 }] }));
+  assert.equal(t.lines.length, 1);
+  assert.equal(t.lines[0].desc, 'Part');
+  assert.equal(t.lines[0].amount, 50);
+});
+
+test('shop supplies bill only when the profile charges them', () => {
+  const noFee = calc(RATES, job({ laborHours: 1, includeSupplies: true }));
+  assert.equal(noFee.lines.length, 1, 'default profile has a $0 supplies fee, so no line');
+
+  const withFee = calc({ ...RATES, shopSupplies: 15 }, job({ laborHours: 1 }));
+  assert.deepEqual(withFee.lines.map((l) => l.tag), ['LABOR', 'SUPPLY']);
+  assert.equal(withFee.tax, 0, 'supplies are a service charge, not taxed');
+
+  const optedOut = calc({ ...RATES, shopSupplies: 15 }, job({ laborHours: 1, includeSupplies: false }));
+  assert.equal(optedOut.lines.length, 1);
+});
+
+test('an empty job prices to zero rather than throwing', () => {
+  const t = calc(RATES, blankJob('2026-11-19'));
+  assert.deepEqual(t, { lines: [], subtotal: 0, tax: 0, total: 0, partsTotal: 0 });
+});
+
+test("today() uses the mechanic's timezone, not UTC", () => {
+  // 2026-11-20T05:30:00Z is 10:30pm on the 19th in Mountain Time. A mechanic writing up the
+  // day's work after dinner must get the 19th. toISOString().slice(0,10) gives the 20th.
+  const at = Date.parse('2026-11-20T05:30:00Z');
+  assert.equal(today('America/Denver', at), '2026-11-19');
+  assert.equal(new Date(at).toISOString().slice(0, 10), '2026-11-20', 'what the old page did');
+
+  // Mid-afternoon is unambiguous in either scheme.
+  assert.equal(today('America/Denver', Date.parse('2026-11-20T21:00:00Z')), '2026-11-20');
+});
+
+test('normPhone() produces the E.164 form Twilio sends', () => {
+  assert.equal(normPhone('3035551234'), '+13035551234');
+  assert.equal(normPhone('(303) 555-1234'), '+13035551234');
+  assert.equal(normPhone('303-555-1234'), '+13035551234');
+  assert.equal(normPhone('13035551234'), '+13035551234');
+  assert.equal(normPhone('+1 303 555 1234'), '+13035551234');
+  assert.equal(normPhone(''), '', 'a blank field must not become "+"');
+  assert.equal(normPhone(null), '');
+});
+
+test('missingRequired() names what blocks sending, in plain language', () => {
+  assert.deepEqual(missingRequired(blankJob('2026-11-19')),
+    ['who to bill', 'what was done', 'labor hours']);
+
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2,
+  })), []);
+
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2,
+    parts: [{ desc: 'Starter', qty: 1, cost: 0 }],
+  })), ['a cost for every part']);
+
+  assert.deepEqual(missingRequired(job({
+    billTo: '   ', work: 'Replaced starter', laborHours: 2,
+  })), ['who to bill'], 'whitespace is not a customer name');
+});
+
+test('missingRequired() does not demand a PO number', () => {
+  // Plenty of owner-operators have no PO. Blocking on it would stall every invoice they send.
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2, po: '',
+  })), []);
+});
+
+test("applyDraft() fills blanks but never overwrites the mechanic's own edits", () => {
+  const edited = job({ billTo: 'Mountain Freight', laborHours: 4 });
+  const { job: next } = applyDraft(edited, {
+    billTo: 'MTN FREIGHT LLC', laborHours: 2, work: 'Replaced starter', driveHours: 1.5,
+  });
+  assert.equal(next.billTo, 'Mountain Freight', 'a corrected customer name is final');
+  assert.equal(next.laborHours, 4, 'corrected hours are final');
+  assert.equal(next.work, 'Replaced starter', 'a blank field takes the draft');
+  assert.equal(next.driveHours, 1.5);
+});
+
+test('applyDraft() leaves an existing parts list alone', () => {
+  const edited = job({ parts: [{ desc: 'Starter', qty: 1, cost: 612 }] });
+  const { job: next } = applyDraft(edited, { parts: [{ desc: 'Alternator', qty: 1, cost: 400 }] });
+  assert.deepEqual(next.parts, [{ desc: 'Starter', qty: 1, cost: 612 }]);
+});
+
+test('applyDraft() drops the empty rows strict tool use forces the model to send', () => {
+  const { job: next } = applyDraft(blankJob('2026-11-19'), {
+    parts: [{ desc: 'Starter', qty: '1', cost: '612' }, { desc: '', qty: '', cost: '' }],
+    extras: [{ desc: '', amount: '' }],
+  });
+  assert.deepEqual(next.parts, [{ desc: 'Starter', qty: 1, cost: 612 }]);
+  assert.deepEqual(next.extras, []);
+});
+
+test('applyDraft() returns the questions instead of discarding them', () => {
+  const { questions } = applyDraft(blankJob('2026-11-19'), {
+    work: 'Replaced starter',
+    questions: ['Who paid for the starter?', '  ', 'Was this a road call?'],
+  });
+  assert.deepEqual(questions, ['Who paid for the starter?', 'Was this a road call?']);
+});
+
+test('applyDraft() survives a draft with missing or malformed fields', () => {
+  assert.deepEqual(applyDraft(blankJob('2026-11-19'), {}).questions, []);
+  assert.deepEqual(applyDraft(blankJob('2026-11-19'), null).questions, []);
+  const { job: next } = applyDraft(blankJob('2026-11-19'), { parts: 'not an array' });
+  assert.deepEqual(next.parts, []);
+});
+
+test('applyDraft() never mutates the job it was given', () => {
+  const original = job({ billTo: '' });
+  applyDraft(original, { billTo: 'Acme' });
+  assert.equal(original.billTo, '', 'the caller decides when to commit the draft');
+});
+
+test('csvFor() writes one QuickBooks row per line item', () => {
+  const csv = csvFor([{
+    number: 1001,
+    job: job({
+      billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2, po: 'PO-88',
+      unit: '417', vin: '1FUJGLDR8CSBG1234',
+      parts: [{ desc: 'Starter', qty: 1, cost: 612 }],
+    }),
+  }], () => RATES);
+
+  const rows = csv.split('\r\n');
+  assert.equal(rows.length, 3, 'header, labor, part');
+  assert.ok(rows[0].startsWith('InvoiceNo,Customer,InvoiceDate'));
+  assert.ok(rows[1].includes('"11/19/2026"'), 'QuickBooks wants M/D/YYYY, not ISO');
+  assert.ok(rows[1].includes('"PO PO-88 | Unit 417 | VIN 1FUJGLDR8CSBG1234"'));
+  assert.ok(rows[1].includes('"N"'), 'labor is untaxed');
+  assert.ok(rows[2].includes('"765.00"'), 'the part carries its marked-up rate');
+  assert.ok(rows[2].includes('"Y"'), 'the part is taxed');
+  assert.ok(rows[2].includes('"7.25%"'));
+});
+
+test('csvFor() escapes a customer name containing a comma and a quote', () => {
+  const csv = csvFor([{
+    number: 1002,
+    job: job({ billTo: 'Smith, Jr "Bud" Hauling', work: 'PM service', laborHours: 1 }),
+  }], () => RATES);
+  assert.ok(csv.includes('"Smith, Jr ""Bud"" Hauling"'),
+    'an unescaped quote would shift every later column in the import');
+});
+
+test('csvFor() handles a blank date and a profile with no terms', () => {
+  const csv = csvFor([{
+    number: 1003,
+    job: job({ billTo: 'Acme', work: 'Tow', laborHours: 1, date: '' }),
+  }], () => ({ ...RATES, terms: '' }));
+  const row = csv.split('\r\n')[1];
+  assert.ok(row.includes('"","","Due on receipt"'), 'terms falls back rather than importing blank');
+});

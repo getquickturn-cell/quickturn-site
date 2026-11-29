@@ -1,0 +1,270 @@
+/**
+ * The review screen: one invoice, start to sent.
+ *
+ * Two deliberate choices drive the layout:
+ *
+ *  1. Every charge shows its money as the mechanic types. The old page kept the totals in a
+ *     separate card further down, so you edited hours in one place and found out what they cost
+ *     somewhere else. Here the labor row reads "3 hr x $125 = $375.00" while you type the 3.
+ *  2. What is missing is stated at the top, in words, and blocks sending. The AI's questions sit
+ *     beside it. The old page dropped both into a toast that vanished after four seconds, which
+ *     is why a draft with no customer name looked finished.
+ */
+
+import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
+import * as store from '../store.js';
+import { calc, money, num } from '../core.js';
+import { renderInvoicePng } from '../render-invoice.js';
+
+export default {
+  setup() {
+    const state = store.state;
+    const notes = ref('');
+    const showTruck = ref(false);
+
+    const profile = computed(() => store.profile());
+    const totals = computed(() => calc(profile.value, state.draft));
+    const missing = computed(() => store.missing());
+    const invoiceNumber = computed(() => store.currentInvoice().number);
+
+    /** A charge's own amount, so each row can show what it contributes. */
+    const partAmount = (part) => {
+      const each = Math.round(num(part.cost) * (1 + num(profile.value.partsMarkup) / 100) * 100) / 100;
+      return Math.round((num(part.qty) || 1) * each * 100) / 100;
+    };
+
+    const hasContext = computed(() =>
+      !!notes.value.trim() || state.photos.length > 0 || state.draftMessageIds.length > 0);
+
+    async function onPhotos(event) {
+      await store.addPhotos(event.target.files);
+      event.target.value = '';
+    }
+
+    /**
+     * A saved invoice that has not been sent can be thrown away — a mis-drafted job is common
+     * enough that the team needs a way out. A sent one cannot: the customer has seen it.
+     */
+    const deletable = computed(() => {
+      const saved = state.editingId && state.invoices.find((i) => i.id === state.editingId);
+      return saved && saved.status !== 'Sent' ? saved : null;
+    });
+
+    function discard() {
+      if (!deletable.value) return;
+      if (!window.confirm(`Delete draft invoice #${deletable.value.number}?`)) return;
+      store.deleteInvoice(deletable.value.id);
+      store.startNew();
+      state.view = 'jobs';
+    }
+
+    return {
+      state, notes, showTruck, profile, totals, missing, invoiceNumber, partAmount, hasContext,
+      money, num, onPhotos, deletable, discard,
+      draftWithAI: () => store.draftWithAI(notes.value),
+      persist: store.persist,
+      addPart: store.addPart,
+      removePart: store.removePart,
+      addExtra: store.addExtra,
+      removeExtra: store.removeExtra,
+      removePhoto: store.removePhoto,
+      save: () => { store.saveInvoice(); store.toast('Saved'); },
+      textInvoice: () => store.textInvoiceToMechanic(renderInvoicePng),
+      downloadCsv: store.downloadCsv,
+      print: () => window.print(),
+      back: () => { state.view = 'jobs'; },
+    };
+  },
+
+  template: `
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <h2>Invoice #{{ invoiceNumber }}</h2>
+          <button class="btn link" @click="back">← Jobs</button>
+        </div>
+
+        <p v-if="missing.length" class="note warn">
+          <b>Needs before sending:</b> {{ missing.join(', ') }}
+        </p>
+
+        <div v-if="state.questions.length" class="note ask">
+          <b>Confirm with the mechanic:</b>
+          <ul><li v-for="(q, i) in state.questions" :key="i">{{ q }}</li></ul>
+        </div>
+      </div>
+
+      <!-- Drafting: only shown while there is nothing on the invoice yet. -->
+      <div v-if="!totals.lines.length" class="card">
+        <h2>Draft it from the mechanic's words</h2>
+        <p v-if="state.draftMessageIds.length" class="note">
+          Using {{ state.draftMessageIds.length }} text(s) from the queue.
+        </p>
+        <textarea v-model="notes" rows="4"
+                  placeholder="Paste or type what the mechanic said. Voice memos and photos from their texts are read automatically."></textarea>
+
+        <div class="row wrap">
+          <label class="btn file">
+            Add receipt photo
+            <input type="file" accept="image/*" multiple @change="onPhotos">
+          </label>
+          <button class="btn primary" :disabled="!hasContext || state.busy === 'draft'"
+                  @click="draftWithAI">
+            {{ state.busy === 'draft' ? 'Drafting…' : 'Draft with QuickTurn AI' }}
+          </button>
+        </div>
+
+        <ul v-if="state.photos.length" class="chips">
+          <li v-for="(photo, i) in state.photos" :key="i">
+            {{ photo.name }} <button class="btn x" @click="removePhoto(i)">×</button>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Who and what -->
+      <div class="card">
+        <h2>Job</h2>
+
+        <label>Bill to
+          <input v-model="state.draft.billTo" @input="persist" placeholder="Mountain Freight LLC">
+        </label>
+
+        <div class="grid-2">
+          <label>Date
+            <input v-model="state.draft.date" type="date" @input="persist">
+          </label>
+          <label>PO number <span class="opt">optional</span>
+            <input v-model="state.draft.po" @input="persist">
+          </label>
+        </div>
+
+        <label>What was done
+          <textarea v-model="state.draft.work" rows="3" @input="persist"
+                    placeholder="Replaced starter, tested charging system."></textarea>
+        </label>
+
+        <button class="btn link" @click="showTruck = !showTruck">
+          {{ showTruck ? 'Hide' : 'Add' }} truck &amp; contact details
+        </button>
+
+        <div v-if="showTruck" class="sub">
+          <div class="grid-2">
+            <label>Unit <input v-model="state.draft.unit" @input="persist"></label>
+            <label>Vehicle <input v-model="state.draft.vehicle" @input="persist"></label>
+            <label>VIN <input v-model="state.draft.vin" @input="persist"></label>
+            <label>Mileage <input v-model="state.draft.mileage" inputmode="numeric" @input="persist"></label>
+            <label>Contact <input v-model="state.draft.billContact" @input="persist"></label>
+            <label>Address <input v-model="state.draft.billAddress" @input="persist"></label>
+          </div>
+          <label>Notes for the customer <span class="opt">optional</span>
+            <textarea v-model="state.draft.note" rows="2" @input="persist"
+                      placeholder="Recommend replacing the belt within 5,000 miles."></textarea>
+          </label>
+        </div>
+      </div>
+
+      <!-- Time -->
+      <div class="card">
+        <h2>Time</h2>
+
+        <div class="charge">
+          <label class="charge-input">Labor hours
+            <input v-model="state.draft.laborHours" inputmode="decimal" @input="persist">
+          </label>
+          <span class="charge-math">
+            × {{ money(profile.laborRate) }}/hr
+            <b>{{ money(num(state.draft.laborHours) * num(profile.laborRate)) }}</b>
+          </span>
+        </div>
+
+        <div class="charge">
+          <label class="charge-input">Drive hours
+            <input v-model="state.draft.driveHours" inputmode="decimal" @input="persist">
+          </label>
+          <span class="charge-math">
+            × {{ money(profile.driveRate) }}/hr
+            <b>{{ money(num(state.draft.driveHours) * num(profile.driveRate)) }}</b>
+          </span>
+        </div>
+
+        <label class="check">
+          <input type="checkbox" v-model="state.draft.roadCall" @change="persist">
+          Road call <span class="charge-math"><b>{{ money(profile.roadCallFee) }}</b></span>
+        </label>
+
+        <label v-if="num(profile.shopSupplies)" class="check">
+          <input type="checkbox" v-model="state.draft.includeSupplies" @change="persist">
+          Shop supplies <span class="charge-math"><b>{{ money(profile.shopSupplies) }}</b></span>
+        </label>
+      </div>
+
+      <!-- Parts -->
+      <div class="card">
+        <div class="card-head">
+          <h2>Parts</h2>
+          <span class="note inline">Enter what the mechanic paid. QuickTurn adds {{ num(profile.partsMarkup) }}%.</span>
+        </div>
+
+        <div v-for="(part, i) in state.draft.parts" :key="i" class="part">
+          <input v-model="part.desc" class="part-desc" placeholder="Starter, remanufactured" @input="persist">
+          <input v-model="part.qty" class="part-qty" inputmode="decimal" placeholder="1" @input="persist">
+          <input v-model="part.cost" class="part-cost" inputmode="decimal" placeholder="cost" @input="persist">
+          <span class="part-amt">{{ money(partAmount(part)) }}</span>
+          <button class="btn x" @click="removePart(i)">×</button>
+        </div>
+
+        <button class="btn" @click="addPart">+ Add part</button>
+      </div>
+
+      <!-- Other charges -->
+      <div v-if="state.draft.extras.length" class="card">
+        <h2>Other charges</h2>
+        <div v-for="(extra, i) in state.draft.extras" :key="i" class="part">
+          <input v-model="extra.desc" class="part-desc" placeholder="Shop rag disposal" @input="persist">
+          <input v-model="extra.amount" class="part-cost" inputmode="decimal" placeholder="amount" @input="persist">
+          <span class="part-amt">{{ money(num(extra.amount)) }}</span>
+          <button class="btn x" @click="removeExtra(i)">×</button>
+        </div>
+      </div>
+      <button v-else class="btn subtle" @click="addExtra">+ Add another charge</button>
+
+      <!-- Total and send -->
+      <div class="card total-card">
+        <table class="totals">
+          <tbody>
+            <tr><td>Subtotal</td><td>{{ money(totals.subtotal) }}</td></tr>
+            <tr v-if="totals.tax">
+              <td>Sales tax ({{ num(profile.partsTax) }}% on parts)</td>
+              <td>{{ money(totals.tax) }}</td>
+            </tr>
+            <tr class="grand"><td>Total due</td><td>{{ money(totals.total) }}</td></tr>
+          </tbody>
+        </table>
+
+        <div class="actions">
+          <button class="btn primary big"
+                  :disabled="missing.length > 0 || state.busy === 'send'"
+                  @click="textInvoice">
+            {{ state.busy === 'send' ? 'Sending…' : 'Text invoice to mechanic' }}
+          </button>
+          <button class="btn" @click="save">Save</button>
+          <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
+          <button class="btn" @click="print">Print / PDF</button>
+          <button v-if="deletable" class="btn warn-btn" @click="discard">Delete draft</button>
+        </div>
+
+        <p v-if="state.sendStatus" class="note"
+           :class="state.sendStatus.startsWith('Texted') ? 'ok' : 'warn'">
+          {{ state.sendStatus }}
+        </p>
+        <p v-else-if="missing.length" class="note">
+          Sending is off until the invoice has {{ missing.join(', ') }}.
+        </p>
+        <p v-else class="note">
+          Goes to {{ profile.textFrom || profile.phone || 'the mechanic' }} as an image they forward
+          to their customer.
+        </p>
+      </div>
+    </div>
+  `,
+};

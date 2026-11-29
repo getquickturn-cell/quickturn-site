@@ -1,0 +1,591 @@
+/**
+ * The application store: all mutable state, plus the actions that change it.
+ *
+ * Components read from `state` and call actions. They never touch localStorage or the network
+ * directly, which is what keeps the views in `components/` small enough to read in one sitting.
+ */
+
+import { reactive } from '../vendor/vue.esm-browser.prod.js';
+import * as cloud from './cloud.js';
+import {
+  applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingRequired, num, today,
+} from './core.js';
+
+const STORE_KEY = 'qt_invoice_v1';
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+/**
+ * `view` drives the whole UI: 'jobs' is the queue a mechanic's texts land in, 'review' is the one
+ * invoice being worked on, 'settings' holds rates and profiles. Three screens, one at a time —
+ * the old page showed all seven cards at once, which is what made it unreadable on a phone.
+ */
+export const state = reactive({
+  view: 'jobs',
+  profiles: [],
+  currentId: null,
+  invoices: [],
+  draft: blankJob(),
+  editingId: null,
+
+  inbox: [],
+  selectedMessages: [],
+  draftMessageIds: [],
+
+  photos: [],
+  questions: [],
+
+  signedIn: cloud.signedIn(),
+  email: (cloud.currentSession() || {}).email || '',
+  configured: cloud.configured,
+
+  busy: '',          // a label while a long action runs, so buttons can disable themselves
+  toast: '',
+  cloudStatus: '',
+  sendStatus: '',
+});
+
+// ---------------------------------------------------------------------------
+// Persistence
+// ---------------------------------------------------------------------------
+
+function load() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(STORE_KEY)); } catch { /* corrupt */ }
+
+  if (saved && Array.isArray(saved.profiles) && saved.profiles.length) {
+    // Spread over a blank profile so a profile saved before a field existed still has it.
+    state.profiles = saved.profiles.map((p) => ({ ...blankProfile(p.id || uid()), ...p }));
+    state.invoices = Array.isArray(saved.invoices) ? saved.invoices : [];
+    state.currentId = saved.currentId;
+    state.draft = { ...blankJob(), ...(saved.draft || {}) };
+    state.editingId = saved.editingId || null;
+  } else {
+    state.profiles = [blankProfile(uid())];
+    state.currentId = state.profiles[0].id;
+    // Set the draft explicitly rather than leaving whatever the module was built with, so that
+    // after load() every field of `state` is defined by load() and nothing else.
+    state.draft = blankJob(today());
+    state.editingId = null;
+  }
+
+  if (!state.profiles.some((p) => p.id === state.currentId)) {
+    state.currentId = state.profiles[0].id;
+  }
+}
+
+let toastTimer = null;
+export function toast(message) {
+  state.toast = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { state.toast = ''; }, 3200);
+}
+
+export function persist() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      profiles: state.profiles, invoices: state.invoices, currentId: state.currentId,
+      draft: state.draft, editingId: state.editingId,
+    }));
+  } catch {
+    toast('Could not save in this browser. Download a backup to keep your work.');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Derived values
+// ---------------------------------------------------------------------------
+
+export const profile = () => state.profiles.find((p) => p.id === state.currentId) || state.profiles[0];
+export const totals = () => calc(profile(), state.draft);
+export const missing = () => missingRequired(state.draft);
+
+/** The invoice being edited, or a preview-only stand-in for an unsaved draft. */
+export const currentInvoice = () => {
+  const saved = state.editingId && state.invoices.find((i) => i.id === state.editingId);
+  if (saved) return saved;
+  return {
+    id: 'draft', profileId: state.currentId, number: nextNumber(),
+    job: state.draft, status: 'Draft', total: totals().total,
+  };
+};
+
+/**
+ * The next invoice number.
+ *
+ * Takes the highest of the profile's counter and every number already used by that mechanic. The
+ * old page trusted the counter alone, so after a cloud pull brought in invoices numbered above it,
+ * the next save reused a number that was already on a customer's invoice.
+ */
+export function nextNumber() {
+  const p = profile();
+  const used = state.invoices
+    .filter((i) => i.profileId === p.id)
+    .map((i) => num(i.number));
+  return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), 0) || 1001;
+}
+
+export const invoicesForProfile = () =>
+  state.invoices
+    .filter((i) => i.profileId === state.currentId)
+    .slice()
+    .sort((a, b) => num(b.number) - num(a.number));
+
+// ---------------------------------------------------------------------------
+// Cloud plumbing
+// ---------------------------------------------------------------------------
+
+let pendingRetry = false;
+
+async function guard(label, fn) {
+  if (!state.signedIn) return;
+  state.cloudStatus = 'saving…';
+  try {
+    await fn();
+    state.cloudStatus = 'saved';
+    pendingRetry = false;
+  } catch (err) {
+    console.error(label, err);
+    state.cloudStatus = 'save failed — will retry';
+    pendingRetry = true;
+  }
+}
+
+const mechTimers = {};
+/** Rates change keystroke by keystroke; debounce so typing a labor rate is one request, not five. */
+function queueMechanic(p) {
+  if (!state.signedIn || !p) return;
+  clearTimeout(mechTimers[p.id]);
+  mechTimers[p.id] = setTimeout(() => guard('mechanic', () => cloud.saveMechanic(p)), 700);
+}
+
+export function touchProfile() {
+  persist();
+  queueMechanic(profile());
+}
+
+export async function syncNow() {
+  if (!state.signedIn) return;
+  state.cloudStatus = 'syncing…';
+  try {
+    const result = await cloud.pull(state);
+    if (result.uploaded) {
+      state.cloudStatus = 'uploaded this browser’s data';
+    } else if (result.profiles) {
+      state.profiles = result.profiles;
+      state.invoices = result.invoices;
+      if (!state.profiles.some((p) => p.id === state.currentId)) {
+        state.currentId = state.profiles[0].id;
+      }
+      if (state.editingId && !state.invoices.some((i) => i.id === state.editingId)) {
+        state.editingId = null;
+      }
+      persist();
+      state.cloudStatus = 'synced';
+    } else {
+      state.cloudStatus = 'synced';
+    }
+    await refreshInbox();
+  } catch (err) {
+    console.error(err);
+    state.cloudStatus = 'offline — saving in this browser';
+  }
+}
+
+export async function refreshInbox() {
+  if (!state.signedIn) return;
+  try {
+    state.inbox = (await cloud.loadInbox()) || [];
+  } catch (err) {
+    console.error('inbox', err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Auth actions
+// ---------------------------------------------------------------------------
+
+cloud.onSessionChange((session) => {
+  state.signedIn = cloud.signedIn();
+  state.email = (session || {}).email || '';
+  if (!state.signedIn) {
+    state.inbox = [];
+    state.cloudStatus = '';
+  }
+});
+
+export const requestCode = (email) => cloud.requestCode(email);
+
+export async function verifyCode(email, code) {
+  const result = await cloud.verifyCode(email, code);
+  if (result.ok) {
+    toast('Signed in');
+    await syncNow();
+  }
+  return result;
+}
+
+export function signOut() {
+  cloud.signOut();
+  toast('Signed out');
+}
+
+// ---------------------------------------------------------------------------
+// Invoice actions
+// ---------------------------------------------------------------------------
+
+/** Start a blank invoice. Clears the AI context so the next draft does not reuse old texts. */
+export function startNew() {
+  state.draft = blankJob(today());
+  state.editingId = null;
+  state.photos = [];
+  state.questions = [];
+  state.draftMessageIds = [];
+  state.selectedMessages = [];
+  state.sendStatus = '';
+  state.view = 'review';
+  persist();
+}
+
+export function openInvoice(id) {
+  const inv = state.invoices.find((i) => i.id === id);
+  if (!inv) return;
+  state.editingId = id;
+  state.draft = { ...blankJob(), ...inv.job };
+  state.questions = [];
+  state.photos = [];
+  state.sendStatus = '';
+  state.view = 'review';
+  persist();
+}
+
+/**
+ * Save the draft as an invoice and return it.
+ *
+ * An already-saved invoice keeps its number — a customer has seen it. Only a new one draws from
+ * the counter, and the counter then moves past it.
+ */
+export function saveInvoice() {
+  const p = profile();
+  const t = totals();
+  let inv;
+
+  if (state.editingId) {
+    inv = state.invoices.find((i) => i.id === state.editingId);
+    inv.job = { ...state.draft };
+    inv.total = t.total;
+  } else {
+    inv = {
+      id: uid(), profileId: p.id, number: nextNumber(), status: 'Draft',
+      total: t.total, job: { ...state.draft }, savedAt: new Date().toISOString(),
+    };
+    state.invoices.unshift(inv);
+    state.editingId = inv.id;
+    p.nextNumber = inv.number + 1;
+  }
+
+  persist();
+  guard('invoice', () => cloud.saveInvoice(inv, p));
+  linkUsedMessages(inv.id);
+  return inv;
+}
+
+export function markSent(id) {
+  const inv = state.invoices.find((i) => i.id === id);
+  if (!inv) return;
+  inv.status = 'Sent';
+  persist();
+  guard('invoice', () => cloud.saveInvoice(inv, profile()));
+}
+
+export function deleteInvoice(id) {
+  state.invoices = state.invoices.filter((i) => i.id !== id);
+  if (state.editingId === id) state.editingId = null;
+  persist();
+  guard('delete', () => cloud.remove('invoices', id));
+  toast('Invoice deleted');
+}
+
+/** Mark the Inbox texts that produced this invoice as used, so they leave the queue. */
+function linkUsedMessages(invoiceId) {
+  if (!state.draftMessageIds.length) return;
+  const ids = state.draftMessageIds.slice();
+  state.draftMessageIds = [];
+  guard('link', () => cloud.useMessages(ids, invoiceId)).then(refreshInbox);
+}
+
+// ---------------------------------------------------------------------------
+// Line-item editing
+// ---------------------------------------------------------------------------
+
+export const addPart = () => { state.draft.parts.push({ desc: '', qty: 1, cost: '' }); persist(); };
+export const removePart = (i) => { state.draft.parts.splice(i, 1); persist(); };
+export const addExtra = () => { state.draft.extras.push({ desc: '', amount: '' }); persist(); };
+export const removeExtra = (i) => { state.draft.extras.splice(i, 1); persist(); };
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+export function addProfile() {
+  const p = blankProfile(uid());
+  state.profiles.push(p);
+  state.currentId = p.id;
+  startNew();
+  state.view = 'settings';
+  persist();
+  queueMechanic(p);
+}
+
+export function deleteProfile(id) {
+  if (state.profiles.length < 2) { toast('Keep at least one mechanic'); return; }
+  state.profiles = state.profiles.filter((p) => p.id !== id);
+  state.invoices = state.invoices.filter((i) => i.profileId !== id);
+  if (state.currentId === id) state.currentId = state.profiles[0].id;
+  persist();
+  guard('delete', () => cloud.remove('mechanics', id));
+  toast('Mechanic removed');
+}
+
+export function selectProfile(id) {
+  if (id === state.currentId) return;
+  state.currentId = id;
+  startNew();
+  state.view = 'jobs';
+}
+
+// ---------------------------------------------------------------------------
+// AI drafting
+// ---------------------------------------------------------------------------
+
+/** Shrink a receipt photo in the browser so the request stays small enough to succeed on LTE. */
+export function shrinkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const max = 1600;
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve({
+        media_type: 'image/jpeg',
+        data: canvas.toDataURL('image/jpeg', 0.82).split(',')[1],
+        name: file.name,
+      });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+    img.src = url;
+  });
+}
+
+export async function addPhotos(files) {
+  for (const file of [...files].slice(0, 6)) {
+    try {
+      state.photos.push(await shrinkPhoto(file));
+    } catch {
+      toast('Could not read ' + file.name);
+    }
+  }
+}
+
+export const removePhoto = (i) => state.photos.splice(i, 1);
+
+/**
+ * Draft from whatever context is available: typed notes, attached photos, or selected texts.
+ *
+ * The draft only fills blanks — see `applyDraft` in core.js. Re-running it after correcting a
+ * field will not undo the correction.
+ */
+export async function draftWithAI(notes = '') {
+  if (!state.configured) { toast('QuickTurn AI is not connected in this browser'); return; }
+  if (!state.signedIn) { toast('Sign in first'); return; }
+  if (!notes.trim() && !state.photos.length && !state.draftMessageIds.length) {
+    toast('Add job notes, a photo, or pick a text first');
+    return;
+  }
+
+  state.busy = 'draft';
+  state.sendStatus = '';
+  try {
+    const result = await cloud.draft({
+      notes, images: state.photos, messageIds: state.draftMessageIds,
+    });
+    if (!result.ok) { toast(result.error); return; }
+
+    const merged = mergeDraft(state.draft, result.draft);
+    state.draft = merged.job;
+    state.questions = merged.questions;
+    persist();
+    state.view = 'review';
+    toast(merged.questions.length
+      ? 'Drafted — ' + merged.questions.length + ' thing(s) to confirm'
+      : 'Drafted — check every line');
+  } catch (err) {
+    console.error(err);
+    toast('Could not reach QuickTurn AI. Check your connection.');
+  } finally {
+    state.busy = '';
+  }
+}
+
+/** Draft from the texts checked in the queue, switching mechanic if the texts identify one. */
+export async function draftFromSelected() {
+  if (!state.selectedMessages.length) { toast('Check the texts for one job first'); return; }
+
+  const messages = state.inbox.filter((m) => state.selectedMessages.includes(m.id));
+  const mechanicId = messages.map((m) => m.mechanic_id).find(Boolean);
+
+  if (mechanicId && state.profiles.some((p) => p.id === mechanicId)) {
+    if (mechanicId !== state.currentId) {
+      state.currentId = mechanicId;
+      state.draft = blankJob(today());
+      state.editingId = null;
+    }
+  } else if (!mechanicId) {
+    toast('Unknown number — pick the right mechanic in Settings first');
+  }
+
+  state.draftMessageIds = messages.map((m) => m.id);
+  state.photos = [];
+  state.questions = [];
+  await draftWithAI('');
+}
+
+export async function ignoreSelected() {
+  if (!state.selectedMessages.length) { toast('Check some texts first'); return; }
+  const ids = state.selectedMessages.slice();
+  state.selectedMessages = [];
+  await guard('ignore', () => cloud.ignoreMessages(ids));
+  await refreshInbox();
+  toast('Moved out of the queue');
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+const slug = (s) => String(s || 'quickturn').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/**
+ * Text the invoice image to the mechanic, who forwards it to their own customer.
+ *
+ * QuickTurn deliberately never holds the customer's phone number — the mechanic owns that
+ * relationship, and not holding it keeps QuickTurn out of the consent chain for A2P.
+ */
+export async function textInvoiceToMechanic(renderPng) {
+  const p = profile();
+  const to = p.textFrom || p.phone;
+  if (!to) {
+    state.sendStatus = 'Add this mechanic’s cell number in Settings first.';
+    return;
+  }
+
+  const blockers = missing();
+  if (blockers.length) {
+    state.sendStatus = 'Fill in ' + blockers.join(', ') + ' before sending.';
+    return;
+  }
+
+  const inv = saveInvoice();
+  state.busy = 'send';
+  state.sendStatus = 'Sending…';
+  try {
+    const png = renderPng(p, inv);
+    const result = await cloud.sendInvoiceImage({
+      to,
+      png,
+      text: `Invoice #${inv.number} for ${inv.job.billTo} — ${'$' + calc(p, inv.job).total.toFixed(2)}. Forward this image to your customer.`,
+      invoiceId: inv.id,
+    });
+    if (!result.ok) { state.sendStatus = result.error; return; }
+    markSent(inv.id);
+    state.sendStatus = 'Texted to ' + to;
+    toast('Invoice texted');
+  } catch (err) {
+    console.error(err);
+    state.sendStatus = 'Could not send. Check your connection and try again.';
+  } finally {
+    state.busy = '';
+  }
+}
+
+/** Download the QuickBooks CSV for this one invoice. */
+export function downloadCsv() {
+  const p = profile();
+  const inv = currentInvoice();
+  download(`${slug(p.businessName)}_invoice_${inv.number}_quickbooks.csv`,
+    csvFor([inv], () => p), 'text/csv');
+  toast('QuickBooks CSV downloaded');
+}
+
+/** Download every invoice for this mechanic as one CSV. */
+export function downloadAllCsv() {
+  const p = profile();
+  const invs = invoicesForProfile();
+  if (!invs.length) { toast('No saved invoices yet'); return; }
+  download(`${slug(p.businessName)}_all_invoices_quickbooks.csv`,
+    csvFor(invs, () => p), 'text/csv');
+  toast('QuickBooks CSV downloaded');
+}
+
+export function downloadBackup() {
+  download(`quickturn_backup_${today()}.json`, JSON.stringify({
+    profiles: state.profiles, invoices: state.invoices, currentId: state.currentId,
+  }, null, 2), 'application/json');
+  toast('Backup downloaded');
+}
+
+export async function restoreBackup(file) {
+  try {
+    const saved = JSON.parse(await file.text());
+    if (!saved.profiles || !saved.profiles.length) throw new Error('not a backup');
+    state.profiles = saved.profiles.map((p) => ({ ...blankProfile(p.id || uid()), ...p }));
+    state.invoices = Array.isArray(saved.invoices) ? saved.invoices : [];
+    state.currentId = state.profiles.some((p) => p.id === saved.currentId)
+      ? saved.currentId : state.profiles[0].id;
+    startNew();
+    persist();
+    guard('push', () => cloud.saveAll(state.profiles, state.invoices));
+    toast('Backup restored');
+  } catch {
+    toast('That file is not a QuickTurn backup');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+/**
+ * Read localStorage and make the state renderable. Synchronous and must run before mount:
+ * components read `profile()` during their first render, and there is always a profile after this.
+ */
+export function init() {
+  load();
+  persist();
+}
+
+/** Everything that touches the network. Safe to run after mount. */
+export async function boot() {
+  if (state.signedIn && !state.email) cloud.loadEmail();
+  if (state.signedIn) await syncNow();
+
+  // Poll while the tab is visible: a mechanic's text should appear in the queue without a reload.
+  setInterval(() => {
+    if (!state.signedIn || document.hidden) return;
+    refreshInbox();
+    if (pendingRetry) guard('push', () => cloud.saveAll(state.profiles, state.invoices));
+  }, 60000);
+}

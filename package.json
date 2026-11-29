@@ -1,0 +1,16 @@
+{
+  "name": "quickturn-site",
+  "private": true,
+  "description": "getquickturn.com — marketing site and the QuickTurn invoice app at /app",
+  "scripts": {
+    "test": "node --test app/js/core.test.mjs app/js/app.test.mjs"
+  },
+  "devDependencies": {
+    "@vue/compiler-dom": "^3.5.45",
+    "vue": "^3.5.45"
+  },
+  "comments": {
+    "deploy": "main deploys to GitHub Pages as a raw file copy (deploy.yml uses path: '.') with no build step. Nothing here runs in CI — these dependencies are for the test suite and for refreshing app/vendor/vue.esm-browser.prod.js, which is committed precisely because there is no build step.",
+    "vendor": "After bumping vue, re-copy the browser build: cp node_modules/vue/dist/vue.esm-browser.prod.js app/vendor/"
+  }
+}

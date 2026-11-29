@@ -1,0 +1,10 @@
+{
+  // Minimal on purpose. `supabase init` writes a ~460-line file of local-development settings
+  // (local Postgres ports, auth providers, storage limits) that QuickTurn never uses — we deploy
+  // to the hosted project and have no local stack. The CLI fills in defaults for anything absent,
+  // so only what we actually rely on is written down here.
+  //
+  // This name distinguishes the project locally; the project it deploys TO comes from
+  // `supabase link --project-ref ...`, which writes supabase/.temp/project-ref (gitignored).
+  "project_id": "quickturn"
+}

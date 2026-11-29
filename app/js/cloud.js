@@ -1,0 +1,298 @@
+/**
+ * Supabase auth, REST and the draft/send Edge Function calls.
+ *
+ * This is a faithful port of the working code from the old single-page app, reorganised but not
+ * redesigned. The session refresh and the two-way merge in `pull()` are subtle and already proven
+ * against the live database — reworking them days before the pilot is where bugs would come from.
+ *
+ * Everything here is plain async functions over `fetch`. No reactive state: the store owns that.
+ */
+
+import { blankProfile, num } from './core.js';
+
+const CFG = window.QT_CONFIG || {};
+const BASE = String(CFG.supabaseUrl || '').replace(/\/$/, '');
+const ANON = CFG.supabaseAnonKey || '';
+
+/** Whether a Supabase project is configured at all. Without it the app is local-only. */
+export const configured = !!(BASE && ANON);
+
+const SESSION_KEY = 'qt_session_v1';
+
+let session = null;
+try { session = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch { /* corrupt or blocked */ }
+
+/** Listeners notified whenever the signed-in session changes, so the UI can re-render. */
+const watchers = new Set();
+export const onSessionChange = (fn) => { watchers.add(fn); return () => watchers.delete(fn); };
+
+function setSession(next) {
+  session = next;
+  try {
+    if (next) localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    else localStorage.removeItem(SESSION_KEY);
+  } catch { /* private browsing — the session just won't survive a reload */ }
+  watchers.forEach((fn) => fn(session));
+}
+
+export const currentSession = () => session;
+export const signedIn = () => configured && !!session;
+
+/**
+ * A magic-link sign-in lands back here with the tokens in the URL hash. Read them once, then
+ * strip the hash so the tokens are not left sitting in the address bar or in history.
+ */
+if (location.hash.includes('access_token=')) {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  setSession({
+    access_token: hash.get('access_token'),
+    refresh_token: hash.get('refresh_token'),
+    expires_at: Math.floor(Date.now() / 1000) + (parseInt(hash.get('expires_in'), 10) || 3600),
+    email: '',
+  });
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
+function authFetch(path, opts = {}) {
+  return fetch(BASE + path, {
+    ...opts,
+    headers: { apikey: ANON, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+}
+
+/** A usable access token, refreshing it first if it is within a minute of expiry. */
+export async function validToken() {
+  if (!session) return null;
+  if (session.expires_at - 60 > Date.now() / 1000) return session.access_token;
+
+  const r = await authFetch('/auth/v1/token?grant_type=refresh_token', {
+    method: 'POST', body: JSON.stringify({ refresh_token: session.refresh_token }),
+  });
+  if (!r.ok) { setSession(null); return null; }
+
+  const d = await r.json();
+  setSession({
+    access_token: d.access_token,
+    refresh_token: d.refresh_token,
+    expires_at: d.expires_at || Math.floor(Date.now() / 1000) + (d.expires_in || 3600),
+    email: (d.user && d.user.email) || session.email,
+  });
+  return session.access_token;
+}
+
+/**
+ * Send a 6-digit code. Supabase sends a code rather than a link when `redirect_to` is omitted,
+ * which is what the pilot wants: a mechanic reads six digits off a text far more easily than
+ * they open a link in the right browser.
+ */
+export async function requestCode(email) {
+  const r = await authFetch('/auth/v1/otp', {
+    method: 'POST', body: JSON.stringify({ email, create_user: false }),
+  });
+  if (r.ok) return { ok: true };
+  const detail = await r.json().catch(() => ({}));
+  return { ok: false, error: detail.msg || detail.error_description || 'That email is not set up yet. Ask Aaron to invite you.' };
+}
+
+export async function verifyCode(email, code) {
+  const r = await authFetch('/auth/v1/verify', {
+    method: 'POST', body: JSON.stringify({ type: 'email', email, token: String(code).trim() }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) {
+    return { ok: false, error: d.msg || d.error_description || 'That code did not work. Check it or send a new one.' };
+  }
+  setSession({
+    access_token: d.access_token,
+    refresh_token: d.refresh_token,
+    expires_at: d.expires_at || Math.floor(Date.now() / 1000) + (d.expires_in || 3600),
+    email: (d.user && d.user.email) || email,
+  });
+  return { ok: true };
+}
+
+export function signOut() { setSession(null); }
+
+/** Fill in the signed-in email, which a magic-link session does not carry. */
+export async function loadEmail() {
+  const token = await validToken();
+  if (!token) return;
+  const r = await authFetch('/auth/v1/user', { headers: { Authorization: 'Bearer ' + token } });
+  if (!r.ok) return;
+  const user = await r.json();
+  setSession({ ...session, email: user.email || '' });
+}
+
+// ---------------------------------------------------------------------------
+// PostgREST
+// ---------------------------------------------------------------------------
+
+async function rest(path, opts = {}) {
+  const token = await validToken();
+  if (!token) throw new Error('signed out');
+  const r = await fetch(BASE + '/rest/v1/' + path, {
+    ...opts,
+    headers: {
+      apikey: ANON, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+      ...(opts.headers || {}),
+    },
+  });
+  if (!r.ok) throw new Error('cloud ' + r.status + ' ' + (await r.text()).slice(0, 160));
+  return r.status === 204 ? null : r.json().catch(() => null);
+}
+
+/**
+ * `sms_phone` is how `sms-inbound` matches an incoming text to a mechanic, by exact E.164 match.
+ * `textFrom` wins over `phone` because the number a mechanic texts from is often their personal
+ * cell, not the business line printed on the invoice.
+ */
+const mechRow = (p) => ({
+  id: p.id,
+  data: p,
+  sms_phone: normPhoneOrNull(p.textFrom || p.phone),
+  updated_at: new Date().toISOString(),
+});
+
+/** Null rather than "+" for a blank field, so an empty profile cannot claim every unmatched text. */
+function normPhoneOrNull(v) {
+  const digits = String(v || '').replace(/\D/g, '');
+  if (digits.length === 10) return '+1' + digits;
+  if (digits.length === 11 && digits[0] === '1') return '+' + digits;
+  return digits ? '+' + digits : null;
+}
+
+const invRow = (i) => ({
+  id: i.id,
+  mechanic_id: i.profileId,
+  number: num(i.number),
+  status: i.status || 'Draft',
+  total: Math.round(num(i.total) * 100) / 100,
+  data: i.job,
+  updated_at: new Date().toISOString(),
+});
+
+const upsert = (table, rows) => rest(table, {
+  method: 'POST',
+  headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+  body: JSON.stringify(rows),
+});
+
+export const saveMechanic = (p) => upsert('mechanics', [mechRow(p)]);
+
+export async function saveInvoice(inv, profile) {
+  if (profile) await upsert('mechanics', [mechRow(profile)]);
+  await upsert('invoices', [invRow(inv)]);
+}
+
+export const saveAll = async (profiles, invoices) => {
+  if (profiles.length) await upsert('mechanics', profiles.map(mechRow));
+  if (invoices.length) await upsert('invoices', invoices.map(invRow));
+};
+
+export const remove = (table, id) =>
+  rest(`${table}?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/**
+ * Two-way merge between this browser and the cloud.
+ *
+ * Ported verbatim in behaviour from the old app. The rules that matter:
+ *  - An empty cloud plus real local data means this browser is the source of truth: upload it.
+ *  - Otherwise the cloud wins for rows it has, and local-only rows are pushed up rather than lost.
+ *  - A profile still called "New mechanic" with no invoices is not real data and is not uploaded.
+ */
+export async function pull(state) {
+  const [mechs, invs] = await Promise.all([
+    rest('mechanics?select=id,data'),
+    rest('invoices?select=id,mechanic_id,number,status,total,data,created_at&order=number.desc'),
+  ]);
+
+  const realLocal = state.invoices.length
+    || state.profiles.some((p) => p.businessName && p.businessName !== 'New mechanic');
+
+  if (!mechs.length && realLocal) {
+    await saveAll(state.profiles, state.invoices);
+    return { uploaded: true };
+  }
+  if (!mechs.length) return { uploaded: false };
+
+  const cloudMechIds = new Set(mechs.map((m) => m.id));
+  const cloudInvIds = new Set(invs.map((i) => i.id));
+
+  const localOnlyProfiles = state.profiles.filter((p) => !cloudMechIds.has(p.id)
+    && (p.businessName !== 'New mechanic' || state.invoices.some((i) => i.profileId === p.id)));
+  const localOnlyInvoices = state.invoices.filter((i) => !cloudInvIds.has(i.id)
+    && (cloudMechIds.has(i.profileId) || localOnlyProfiles.some((p) => p.id === i.profileId)));
+
+  if (localOnlyProfiles.length) await upsert('mechanics', localOnlyProfiles.map(mechRow));
+  if (localOnlyInvoices.length) await upsert('invoices', localOnlyInvoices.map(invRow));
+
+  return {
+    uploaded: false,
+    profiles: mechs
+      .map((m) => ({ ...blankProfile(m.id), ...m.data, id: m.id }))
+      .concat(localOnlyProfiles),
+    invoices: invs
+      .map((i) => ({
+        id: i.id, profileId: i.mechanic_id, number: i.number, status: i.status,
+        total: num(i.total), job: i.data, savedAt: i.created_at,
+      }))
+      .concat(localOnlyInvoices),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Inbox
+// ---------------------------------------------------------------------------
+
+export const loadInbox = () => rest(
+  'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status'
+  + '&status=eq.new&order=received_at.desc&limit=100',
+);
+
+const setMessages = (ids, patch) => rest(`inbound_messages?id=in.(${ids.join(',')})`, {
+  method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(patch),
+});
+
+export const ignoreMessages = (ids) => setMessages(ids, { status: 'ignored' });
+export const useMessages = (ids, invoiceId) => setMessages(ids, { status: 'used', invoice_id: invoiceId });
+
+// ---------------------------------------------------------------------------
+// Edge Functions
+// ---------------------------------------------------------------------------
+
+async function callFunction(payload) {
+  const token = await validToken();
+  if (!token) throw new Error('signed out');
+  const r = await fetch(BASE + '/functions/v1/draft-invoice', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, apikey: ANON, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await r.json().catch(() => ({}));
+  return { ok: r.ok, data };
+}
+
+/** Ask Claude for structured invoice data from notes, photos and/or texts already in the Inbox. */
+export async function draft({ notes, images, messageIds }) {
+  const { ok, data } = await callFunction({
+    notes: notes || '',
+    images: (images || []).map(({ media_type, data: bytes }) => ({ media_type, data: bytes })),
+    messageIds: messageIds || [],
+  });
+  if (!ok || !data.draft) {
+    return { ok: false, error: data.error || 'Drafting failed. Try again.' };
+  }
+  return { ok: true, draft: data.draft };
+}
+
+/**
+ * Text the finished invoice image to the mechanic.
+ *
+ * The function uploads the PNG to the private `invoices` bucket and sends it as an MMS attachment.
+ * A2P registration forbids links, which is why the image goes as an attachment and the CSV goes
+ * by email instead.
+ */
+export async function sendInvoiceImage({ to, png, text, invoiceId }) {
+  const { ok, data } = await callFunction({ action: 'send', to, png, text, invoiceId });
+  return ok ? { ok: true } : { ok: false, error: data.error || 'Could not send the text.' };
+}

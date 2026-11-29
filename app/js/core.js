@@ -1,0 +1,211 @@
+/**
+ * QuickTurn invoice math and formatting.
+ *
+ * Pure functions only: no DOM, no network, no clock reads except through an injectable `at`.
+ * That is what lets core.test.mjs check them, and it is why this file is separate from the UI.
+ * The money rules here are the ones a mechanic would recognise.
+ */
+
+/** Parse anything a form gives us into a number. Blank, text and NaN all become 0. */
+export const num = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+
+/** Round to whole cents, half away from zero. Math.round(-0.5) rounds toward zero, which
+ *  would change the sign behaviour on a credit line. */
+export const cents = (n) => (n < 0 ? -Math.round(-n * 100) : Math.round(n * 100)) / 100;
+
+/** Format for display: 1468.26 -> "$1,468.26". */
+export const money = (n) =>
+  (n < 0 ? '-' : '') + '$' + Math.abs(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+/**
+ * Today's date as YYYY-MM-DD in the mechanic's own timezone, not UTC.
+ *
+ * The old page used `new Date().toISOString().slice(0,10)`, which is UTC. In Mountain Time that
+ * is the wrong day for every job finished after 5pm (6pm in summer) — the most common time to
+ * write up a day's work.
+ */
+export const today = (tz = 'America/Denver', at = Date.now()) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(at));
+  const get = (type) => (parts.find((x) => x.type === type) || {}).value || '';
+  return get('year') + '-' + get('month') + '-' + get('day');
+};
+
+/** Normalise a US phone to E.164, the form Twilio sends and `mechanics.sms_phone` stores. */
+export const normPhone = (v) => {
+  const digits = String(v || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return '+1' + digits;
+  if (digits.length === 11 && digits[0] === '1') return '+' + digits;
+  return '+' + digits;
+};
+
+export const blankProfile = (id) => ({
+  id, businessName: 'New mechanic', ownerName: '', phone: '', textFrom: '', email: '', address: '',
+  laborRate: 125, driveRate: 90, roadCallFee: 150, partsMarkup: 25, partsTax: 7.25,
+  shopSupplies: 0, terms: 'Due on receipt', nextNumber: 1001, payInstructions: '',
+});
+
+export const blankJob = (date) => ({
+  date: date || today(), po: '', billTo: '', billContact: '', billAddress: '', unit: '',
+  vehicle: '', vin: '', mileage: '', work: '', laborHours: '', driveHours: '', roadCall: false,
+  includeSupplies: true, note: '', parts: [], extras: [],
+});
+
+/**
+ * Price one job against one mechanic's rates.
+ *
+ * The rules, each of which a mechanic would recognise:
+ *  - Parts markup applies per unit, rounded to the cent, then multiplied by quantity. That is
+ *    the order a parts counter quotes in; the other order differs by a cent on odd quantities.
+ *  - Sales tax applies only to the marked-up parts subtotal. Labor, drive time, road calls and
+ *    shop supplies are not taxed.
+ *  - A blank row the mechanic or the AI left behind is not a line item.
+ *
+ * Every line amount is rounded to the cent as it is built. The old page left labor and drive
+ * time unrounded, so a subtotal could carry float dust like 387.15000000000003 — invisible
+ * behind toFixed(2) but real in the total written to the database. Totals here can therefore
+ * differ from the old page by a cent on fractional-rate jobs; this is the correct of the two.
+ */
+export function calc(p, j) {
+  const lines = [];
+  const laborHours = num(j.laborHours);
+  const driveHours = num(j.driveHours);
+
+  if (laborHours) lines.push({
+    tag: 'LABOR', kind: 'Labor', desc: 'Labor', qty: laborHours, unit: 'hr',
+    rate: num(p.laborRate), amount: cents(laborHours * num(p.laborRate)), taxable: false,
+  });
+
+  if (driveHours) lines.push({
+    tag: 'DRIVE', kind: 'Drive time', desc: 'Drive time', qty: driveHours, unit: 'hr',
+    rate: num(p.driveRate), amount: cents(driveHours * num(p.driveRate)), taxable: false,
+  });
+
+  if (j.roadCall && num(p.roadCallFee)) lines.push({
+    tag: 'CALL', kind: 'Road call', desc: 'Road-call / dispatch fee', qty: 1, unit: '',
+    rate: num(p.roadCallFee), amount: cents(num(p.roadCallFee)), taxable: false,
+  });
+
+  let partsTotal = 0;
+  const markup = 1 + num(p.partsMarkup) / 100;
+  for (const part of (j.parts || [])) {
+    if (!part.desc && !num(part.cost)) continue;
+    const qty = num(part.qty) || 1;
+    const each = cents(num(part.cost) * markup);
+    const amount = cents(qty * each);
+    partsTotal = cents(partsTotal + amount);
+    lines.push({
+      tag: 'PARTS', kind: 'Parts', desc: part.desc || 'Part', qty, unit: '',
+      rate: each, amount, taxable: true,
+    });
+  }
+
+  if (j.includeSupplies && num(p.shopSupplies)) lines.push({
+    tag: 'SUPPLY', kind: 'Shop supplies', desc: 'Shop supplies', qty: 1, unit: '',
+    rate: num(p.shopSupplies), amount: cents(num(p.shopSupplies)), taxable: false,
+  });
+
+  for (const extra of (j.extras || [])) {
+    if (!extra.desc && !num(extra.amount)) continue;
+    lines.push({
+      tag: 'OTHER', kind: 'Other', desc: extra.desc || 'Charge', qty: 1, unit: '',
+      rate: num(extra.amount), amount: cents(num(extra.amount)), taxable: false,
+    });
+  }
+
+  const subtotal = cents(lines.reduce((sum, l) => sum + l.amount, 0));
+  const tax = cents(partsTotal * num(p.partsTax) / 100);
+  return { lines, subtotal, tax, total: cents(subtotal + tax), partsTotal };
+}
+
+/**
+ * Fields an invoice cannot be sent without, as plain-language labels for the review screen.
+ *
+ * Note what this is not: the AI's `questions` are things it would like confirmed. This is the
+ * harder rule — a field that is empty. Strict tool use guarantees the model sends every key,
+ * but it is allowed to send "" for ones it could not find, so emptiness is what matters here.
+ */
+export function missingRequired(job) {
+  const missing = [];
+  if (!String(job.billTo || '').trim()) missing.push('who to bill');
+  if (!String(job.work || '').trim()) missing.push('what was done');
+  if (!num(job.laborHours)) missing.push('labor hours');
+  if (!String(job.date || '').trim()) missing.push('job date');
+  for (const part of (job.parts || [])) {
+    if (String(part.desc || '').trim() && !num(part.cost)) {
+      missing.push('a cost for every part');
+      break;
+    }
+  }
+  return missing;
+}
+
+/** QuickBooks-importable CSV, one row per invoice line. */
+export function csvFor(invoices, profileFor) {
+  const head = ['InvoiceNo', 'Customer', 'InvoiceDate', 'DueDate', 'Terms', 'Memo',
+    'Item(Product/Service)', 'ItemDescription', 'ItemQuantity', 'ItemRate', 'ItemAmount',
+    'Taxable', 'TaxRate'];
+  const quote = (v) => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"';
+  const toUS = (d) => {
+    if (!d) return '';
+    const bits = String(d).split('-');
+    return bits.length === 3 ? bits[1] + '/' + bits[2] + '/' + bits[0] : String(d);
+  };
+  const rows = [head.join(',')];
+
+  for (const inv of invoices) {
+    const p = profileFor(inv);
+    const j = inv.job;
+    const memo = [j.po && 'PO ' + j.po, j.unit && 'Unit ' + j.unit, j.vin && 'VIN ' + j.vin,
+      j.mileage && j.mileage + ' mi'].filter(Boolean).join(' | ');
+    for (const l of calc(p, j).lines) {
+      rows.push([inv.number, j.billTo, toUS(j.date), toUS(j.date), p.terms || 'Due on receipt',
+        memo, l.kind, l.desc, l.qty, l.rate.toFixed(2), l.amount.toFixed(2),
+        l.taxable ? 'Y' : 'N', l.taxable ? num(p.partsTax) + '%' : ''].map(quote).join(','));
+    }
+  }
+  return rows.join('\r\n');
+}
+
+/**
+ * Map one AI draft onto a job, keeping every value the mechanic already typed.
+ *
+ * The draft wins only where the job is blank. A mechanic who corrected the labor hours and then
+ * re-ran the draft must not have that correction overwritten — the whole value of the review
+ * step is that their edits are final.
+ *
+ * Returns the questions the model raised so the UI can show them. The old page dropped these
+ * into a toast that vanished in four seconds, which is why mechanics never saw them.
+ */
+export function applyDraft(job, draft) {
+  const next = { ...job };
+  const text = ['billTo', 'billContact', 'billAddress', 'po', 'unit', 'vehicle', 'vin',
+    'mileage', 'work', 'note', 'date'];
+  for (const key of text) {
+    const value = String((draft && draft[key]) || '').trim();
+    if (value && !String(next[key] || '').trim()) next[key] = value;
+  }
+  for (const key of ['laborHours', 'driveHours']) {
+    if (num(draft && draft[key]) && !num(next[key])) next[key] = num(draft[key]);
+  }
+  if (draft && draft.roadCall) next.roadCall = true;
+
+  if (draft && Array.isArray(draft.parts) && !(next.parts || []).length) {
+    next.parts = draft.parts
+      .filter((p) => String(p.desc || '').trim() || num(p.cost))
+      .map((p) => ({ desc: String(p.desc || '').trim(), qty: num(p.qty) || 1, cost: num(p.cost) }));
+  }
+  if (draft && Array.isArray(draft.extras) && !(next.extras || []).length) {
+    next.extras = draft.extras
+      .filter((x) => String(x.desc || '').trim() || num(x.amount))
+      .map((x) => ({ desc: String(x.desc || '').trim(), amount: num(x.amount) }));
+  }
+
+  const questions = (draft && Array.isArray(draft.questions) ? draft.questions : [])
+    .map((q) => String(q || '').trim())
+    .filter(Boolean);
+
+  return { job: next, questions };
+}

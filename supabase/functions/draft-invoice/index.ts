@@ -4,9 +4,12 @@
 // Secrets to set in Supabase (Edge Functions > Secrets):
 //   ANTHROPIC_API_KEY   your Anthropic API key (never put this in the website code)
 //   ALLOWED_EMAILS      comma-separated emails allowed to use it, e.g. getquickturn@gmail.com,danny@example.com
-//   ANTHROPIC_MODEL     optional; defaults to claude-sonnet-5-5
+//   ANTHROPIC_MODEL     optional; defaults to claude-opus-5. Must be one of KNOWN_MODELS below
 //   DEEPGRAM_API_KEY    turns texted voice memos into text
-//   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos
+//   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos, and to text invoices back
+//   TWILIO_MESSAGING_SERVICE_SID   optional; defaults to the "QuickTurn Texting" service
+//
+// Two jobs: draft an invoice (default), or {action:"send"} to text a finished invoice image to a mechanic.
 // SUPABASE_URL and SUPABASE_ANON_KEY are provided by Supabase automatically.
 
 // Find a secret even if it was saved with spaces, different capitals, or a small typo.
@@ -42,6 +45,7 @@ const SCHEMA = {
     mileage: { type: "string" },
     work: { type: "string", description: "1-3 short professional sentences describing the work" },
     laborHours: { type: "number" },
+    laborRate: { type: "number", description: "Hourly labor rate the mechanic stated in these notes, or 0 if not stated" },
     driveHours: { type: "number" },
     roadCall: { type: "boolean", description: "True only if a road call, service call or dispatch is mentioned" },
     parts: {
@@ -54,27 +58,83 @@ const SCHEMA = {
           cost: { type: "number", description: "What the mechanic paid per item, before markup" },
         },
         required: ["desc", "qty", "cost"],
+        additionalProperties: false,
       },
     },
     extras: {
       type: "array",
-      items: { type: "object", properties: { desc: { type: "string" }, amount: { type: "number" } }, required: ["desc", "amount"] },
+      items: {
+        type: "object",
+        properties: { desc: { type: "string" }, amount: { type: "number" } },
+        required: ["desc", "amount"],
+        additionalProperties: false,
+      },
     },
     note: { type: "string", description: "Recommendations for future work" },
     questions: { type: "array", items: { type: "string" }, description: "Anything unclear the mechanic should confirm" },
   },
-  required: ["billTo", "work", "laborHours", "driveHours", "roadCall", "parts", "extras", "questions"],
+  // Strict tool use requires every property listed and no extras allowed. The model fills unknowns
+  // with "" or 0 — the prompt tells it to — and anything genuinely missing goes in `questions`
+  // rather than being guessed at.
+  required: [
+    "billTo", "billContact", "billAddress", "po", "date", "unit", "vehicle", "vin", "mileage",
+    "work", "laborHours", "laborRate", "driveHours", "roadCall", "parts", "extras", "note",
+    "questions",
+  ],
+  additionalProperties: false,
 };
 
 const SYSTEM = `You turn a mobile diesel mechanic's job notes and parts-receipt photos into invoice data.
 Rules:
 - Use only what the notes and receipts show. Never invent customers, prices, hours or parts.
-- Parts "cost" is what the mechanic paid per item on the receipt (before any markup). Ignore receipt tax lines and totals; list each part.
+- Parts "cost" is what the mechanic paid per item (his cost, before markup). QuickTurn adds the markup and sales tax itself, so never add markup or tax, and ignore receipt tax lines and totals; list each part.
+- If a price covers several items ("3 gallons of coolant, $72"), divide it so "cost" is per item.
 - Convert minutes to hours (40 min = 0.67).
 - If something is missing or unclear, leave it empty or 0 and add a short question to "questions".
 - Write "work" in plain, professional language a fleet manager would accept.
+- If the notes say "today" or "yesterday", work out the date from the date the notes were sent (given below).
 - Always answer by calling the invoice_draft tool exactly once. Do not reply with plain text.
 - Voice memo transcripts and talk-to-text may mishear words. Fix obvious diesel-repair mishearings from context; if a number, part or customer name is doubtful, ask in "questions" instead of guessing.`;
+
+// A draft is usable only if it has real content (the model sometimes calls the tool with empty input).
+function hasContent(d: Record<string, unknown> | null): boolean {
+  if (!d || typeof d !== "object") return false;
+  return !!(String(d.work ?? "").trim() || String(d.billTo ?? "").trim() || Number(d.laborHours) > 0 ||
+    (Array.isArray(d.parts) && d.parts.length) || (Array.isArray(d.extras) && d.extras.length));
+}
+
+// Models QuickTurn is known to work against. Narrower than "models that exist": the request below
+// sends adaptive thinking and strict tool use, which older models reject.
+//
+// This list exists because of a real incident. The fallback used to be `claude-sonnet-5-5`, which
+// is not a model, so any deploy where ANTHROPIC_MODEL was unset or mistyped returned 404 from
+// Anthropic on every draft — surfacing to the mechanic as a generic "couldn't draft this" with
+// nothing in the logs naming the cause.
+const KNOWN_MODELS = ["claude-opus-5", "claude-opus-4-8", "claude-sonnet-5"];
+const MODEL = secret("ANTHROPIC_MODEL", "Anthropic Model") || "claude-opus-5";
+const MODEL_PROBLEM = KNOWN_MODELS.includes(MODEL)
+  ? ""
+  : `ANTHROPIC_MODEL is set to "${MODEL}", which QuickTurn doesn't recognise. Use one of: ${KNOWN_MODELS.join(", ")}.`;
+
+// The mechanic's local calendar date, used to resolve "today" and "yesterday" in job notes.
+//
+// This replaced a hardcoded UTC-7. Measured, that offset was wrong for exactly one hour a day and
+// only under daylight saving: a job finished between midnight and 1am local came out dated
+// yesterday. Narrow, but the job date is a required field on every invoice, and no fixed offset is
+// correct year-round — Mountain time is UTC-7 in winter and UTC-6 in summer. Asking Intl for the
+// date in a named zone is right in both.
+//
+// One timezone for now because all five pilot mechanics are in Utah. When that stops being true
+// this belongs on the mechanic's profile, not in the code.
+const MECHANIC_TZ = "America/Denver";
+
+function localDate(at: Date | number = Date.now()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: MECHANIC_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date(at));
+  const get = (type: string) => parts.find((x) => x.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
 
 const MAX_IMAGES = 6;
 const MAX_IMAGE_B64 = 3_000_000; // ~2.2 MB per image after the app shrinks it
@@ -86,11 +146,12 @@ const KEYTERMS = ["DPF", "DEF", "EGR", "SCR", "turbo", "injector", "actuator", "
 
 async function transcribe(url: string, type: string, auth: Record<string, string>): Promise<string> {
   const key = secret("DEEPGRAM_API_KEY", "deepgram api key");
-  if (!key) return "";
+  if (!key) { console.error("Transcribe: no DEEPGRAM_API_KEY secret found"); return ""; }
   try {
     const audio = await fetch(url, { headers: auth });
-    if (!audio.ok) return "";
+    if (!audio.ok) { console.error("Transcribe: couldn't download audio from Twilio", audio.status, JSON.stringify({ hasAuth: !!auth.Authorization })); return ""; }
     const bytes = new Uint8Array(await audio.arrayBuffer());
+    console.log("Transcribe: audio", type, bytes.length, "bytes");
     if (bytes.length > 20_000_000) return "";
     const q = new URLSearchParams({ model: "nova-3", smart_format: "true", punctuate: "true" });
     for (const k of KEYTERMS) q.append("keyterm", k);
@@ -101,8 +162,61 @@ async function transcribe(url: string, type: string, auth: Record<string, string
     });
     if (!r.ok) { console.error("Deepgram error", r.status, (await r.text()).slice(0, 300)); return ""; }
     const out = await r.json();
-    return String(out?.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "").trim();
+    const said = String(out?.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "").trim();
+    if (!said) console.error("Transcribe: Deepgram returned no words", JSON.stringify(out?.metadata ?? {}).slice(0, 300));
+    return said;
   } catch (e) { console.error("Transcribe failed", e); return ""; }
+}
+
+// Text a finished invoice image back to the mechanic. The image is stored privately in Supabase Storage
+// and Twilio fetches it through a signed link that expires in 7 days (the link never appears in the text).
+async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Promise<Response> {
+  const to = String(body.to ?? "").replace(/[^+\d]/g, "");
+  if (!/^\+1\d{10}$/.test(to)) return json({ error: "That mechanic's phone number doesn't look right." }, 400);
+  const png = String(body.png ?? "");
+  // Twilio accepts up to 5MB of media, but carriers routinely degrade or silently drop an MMS over
+  // roughly 600KB. A large image is therefore accepted by Twilio and then never arrives, which is
+  // the worst failure shape: it looks sent. Cap it where delivery is actually reliable and tell the
+  // caller to compress instead. ~1.4MB of base64 is ~1MB of image, generous for one invoice page.
+  if (!png) return json({ error: "The invoice image is missing." }, 400);
+  if (png.length > 1_400_000) {
+    return json({ error: "That invoice image is too large to text reliably. Send a smaller or more compressed image." }, 400);
+  }
+  const text = String(body.text ?? "").slice(0, 600);
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const h = { apikey: service, Authorization: `Bearer ${service}` };
+
+  // Make sure the private "invoices" bucket exists (harmless if it already does).
+  await fetch(`${supaUrl}/storage/v1/bucket`, { method: "POST", headers: { ...h, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "invoices", name: "invoices", public: false }) }).catch(() => {});
+
+  const bin = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+  const path = `${String(body.invoiceId ?? "draft").replace(/[^\w-]/g, "")}/${Date.now()}.png`;
+  const up = await fetch(`${supaUrl}/storage/v1/object/invoices/${path}`, { method: "POST",
+    headers: { ...h, "Content-Type": "image/png", "x-upsert": "true" }, body: bin });
+  if (!up.ok) { console.error("Upload failed", up.status, await up.text()); return json({ error: "Couldn't store the invoice image." }, 500); }
+  const sg = await fetch(`${supaUrl}/storage/v1/object/sign/invoices/${path}`, { method: "POST",
+    headers: { ...h, "Content-Type": "application/json" }, body: JSON.stringify({ expiresIn: 7 * 24 * 3600 }) });
+  const signed = sg.ok ? (await sg.json())?.signedURL : null;
+  if (!signed) { console.error("Sign failed", sg.status); return json({ error: "Couldn't prepare the invoice image." }, 500); }
+  const mediaUrl = `${supaUrl}/storage/v1${signed.startsWith("/") ? "" : "/"}${signed}`;
+
+  const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID"), tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
+  if (!sid || !tok) return json({ error: "Texting isn't set up (Twilio keys missing)." }, 500);
+  const form = new URLSearchParams({ To: to, Body: text, MediaUrl: mediaUrl,
+    MessagingServiceSid: secret("TWILIO_MESSAGING_SERVICE_SID") || "MG4be66452cab58c2fb7ac51a0ca8f0c0e" });
+  const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, { method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${sid}:${tok}`), "Content-Type": "application/x-www-form-urlencoded" }, body: form });
+  const tj = await tw.json().catch(() => ({}));
+  if (!tw.ok) { console.error("Twilio send failed", tw.status, JSON.stringify(tj).slice(0, 400)); return json({ error: `Texting failed: ${tj?.message ?? tw.status}` }, 502); }
+  // Leave a trail of what went out. Until the invoice row carries sent_at and the Twilio SID, this
+  // log is the only record of which invoices actually reached a mechanic — and the pilot is meant
+  // to report time from "done" to invoice, which needs a timestamp from somewhere.
+  console.log("Invoice texted", JSON.stringify({
+    invoiceId: String(body.invoiceId ?? "") || null, to, twilioSid: tj.sid, twilioStatus: tj.status,
+    bytes: bin.length, at: new Date().toISOString(),
+  }));
+  return json({ sent: true, sid: tj.sid, status: tj.status });
 }
 
 Deno.serve(async (req) => {
@@ -125,10 +239,13 @@ Deno.serve(async (req) => {
 
     // 2) Read and check the request.
     const body = await req.json().catch(() => ({}));
+    if (body?.action === "send") return await sendInvoice(body, supaUrl);
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];
 
     // 2b) Optional: draft straight from texts in the Inbox (photos are fetched from Twilio here).
+    let heard: string[] = [];
+    let sentOn = localDate();
     const ids = Array.isArray(body?.messageIds) ? body.messageIds.slice(0, 30).map(Number).filter(Boolean) : [];
     if (ids.length) {
       const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -138,11 +255,16 @@ Deno.serve(async (req) => {
       const rows = r.ok ? await r.json() : [];
       const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID"), tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
       const texts: string[] = [];
+      if (rows[0]?.received_at) sentOn = localDate(Date.parse(rows[0].received_at));
       for (const row of rows) {
         if (row.body) texts.push(row.body);
         for (const m of (row.media ?? [])) {
           const type = String(m.content_type ?? "");
-          const twAuth: Record<string, string> = sid && tok ? { Authorization: "Basic " + btoa(`${sid}:${tok}`) } : {};
+          // The media link names the Twilio account it belongs to; use that account ID with our auth token.
+          const urlSid = String(m.url ?? "").match(/Accounts\/(AC[0-9a-f]{32})/i)?.[1] ?? "";
+          if (urlSid && sid !== urlSid) console.error("Twilio SID secret doesn't match the account in the media link", JSON.stringify({ secretLength: sid.length, secretStartsAC: sid.startsWith("AC") }));
+          const useSid = urlSid || sid;
+          const twAuth: Record<string, string> = useSid && tok ? { Authorization: "Basic " + btoa(`${useSid}:${tok}`) } : {};
           if (type.startsWith("audio/") || type === "video/3gpp" || type === "video/mp4") {
             // Voice memo: transcribe with Deepgram, then treat it as notes.
             const said = await transcribe(m.url, type, twAuth);
@@ -161,9 +283,13 @@ Deno.serve(async (req) => {
           } catch (_) { /* skip unreadable media */ }
         }
       }
+      heard = texts;
       notes = [texts.join("\n"), notes].filter(Boolean).join("\n").slice(0, 20000);
     }
     if (!notes.trim() && images.length === 0) return json({ error: "Add job notes or a receipt photo." }, 400);
+    if (images.length === 0 && heard.length && heard.every((h) => h.startsWith("[A voice memo couldn't"))) {
+      return json({ error: "The voice memo couldn't be turned into text. Ask the mechanic to resend it or type the details.", heard }, 422);
+    }
 
     const content: unknown[] = [];
     for (const img of images) {
@@ -172,39 +298,68 @@ Deno.serve(async (req) => {
       if (!OK_TYPES.includes(type) || !data || data.length > MAX_IMAGE_B64) continue;
       content.push({ type: "image", source: { type: "base64", media_type: type, data } });
     }
-    content.push({ type: "text", text: `Job notes:\n"""\n${notes || "(no notes, use the receipt photos)"}\n"""` });
+    content.push({ type: "text", text: `Notes sent on: ${sentOn}\nJob notes:\n"""\n${notes || "(no notes, use the receipt photos)"}\n"""` });
 
     // 3) Ask Claude, forcing the structured answer.
     const apiKey = secret("ANTHROPIC_API_KEY", "Anthropic API Key");
     if (!apiKey) return json({ error: "The AI key isn't set up yet (ANTHROPIC_API_KEY)." }, 500);
-    const ai = await fetch("https://api.anthropic.com/v1/messages", {
+    // Fail with the actual reason rather than letting Anthropic return a 404 we can't explain.
+    if (MODEL_PROBLEM) { console.error(MODEL_PROBLEM); return json({ error: MODEL_PROBLEM }, 500); }
+    const tools = [{
+      name: "invoice_draft",
+      description: "Return the invoice data for this job.",
+      input_schema: SCHEMA,
+      // Guarantees the answer matches the schema exactly, instead of hoping the prompt holds. The
+      // retry loop below stays as a backstop, but should now fire rarely.
+      strict: true,
+    }];
+    const messages: unknown[] = [{ role: "user", content }];
+    const ask = () => fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
-        model: Deno.env.get("ANTHROPIC_MODEL") || "claude-sonnet-5-5",
-        max_tokens: 8000,
-        system: SYSTEM,
-        tools: [{ name: "invoice_draft", description: "Return the invoice data for this job.", input_schema: SCHEMA }],
-        tool_choice: { type: "auto" },
-        messages: [{ role: "user", content }],
+        model: MODEL,
+        // max_tokens covers thinking *and* the answer together, so this needs more room than the
+        // invoice alone. Too low and a draft truncates mid-answer.
+        max_tokens: 16000,
+        // Set explicitly because the default differs by model: Opus 5 and Sonnet 5 think adaptively
+        // when this is omitted, Opus 4.8 does not think at all. Without it, changing
+        // ANTHROPIC_MODEL would quietly change how carefully invoices are drafted.
+        thinking: { type: "adaptive" },
+        system: SYSTEM, tools, tool_choice: { type: "auto" }, messages,
       }),
     });
-    if (!ai.ok) {
-      const detail = await ai.text();
-      console.error("Anthropic error", ai.status, detail.slice(0, 500));
-      return json({ error: `QuickTurn AI couldn't draft this (error ${ai.status}). Try again or fill it in by hand.` }, 502);
+    let draft: Record<string, unknown> | null = null;
+    let out: Record<string, unknown> = {};
+    for (let attempt = 1; attempt <= 3 && !hasContent(draft); attempt++) {
+      const ai = await ask();
+      if (!ai.ok) {
+        const detail = await ai.text();
+        console.error("Anthropic error", ai.status, detail.slice(0, 500));
+        return json({ error: `QuickTurn AI couldn't draft this (error ${ai.status}). Try again or fill it in by hand.` }, 502);
+      }
+      out = await ai.json();
+      const blocks = (out?.content ?? []) as { type: string; id?: string; input?: Record<string, unknown>; text?: string }[];
+      const tool = blocks.find((b) => b.type === "tool_use");
+      draft = tool?.input ?? null;
+      if (!hasContent(draft)) {
+        // Fallback: pull a JSON object out of a plain-text answer.
+        const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        const m = text.match(/\{[\s\S]*\}/);
+        try { if (m) draft = JSON.parse(m[0]); } catch (_) { /* keep trying */ }
+      }
+      if (!hasContent(draft)) {
+        console.error("Empty draft on attempt", attempt, JSON.stringify(blocks.map((b) => ({ type: b.type, input: b.input }))).slice(0, 500));
+        if (tool?.id) {
+          // Tell the model its call was empty so the next try fills it in.
+          messages.push({ role: "assistant", content: blocks });
+          messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, is_error: true,
+            content: "That call was empty. Call invoice_draft again with every field filled in from the job notes." }] });
+        }
+      }
     }
-    const out = await ai.json();
-    const tool = (out?.content ?? []).find((b: { type: string }) => b.type === "tool_use");
-    let draft = tool?.input ?? null;
-    if (!draft) {
-      // Fallback: pull a JSON object out of a plain-text answer.
-      const text = (out?.content ?? []).filter((b: { type: string }) => b.type === "text").map((b: { text: string }) => b.text).join("\n");
-      const m = text.match(/\{[\s\S]*\}/);
-      try { draft = m ? JSON.parse(m[0]) : null; } catch (_) { draft = null; }
-    }
-    if (!draft) return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
-    return json({ draft, usage: out?.usage ?? null });
+    if (!hasContent(draft)) return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
+    return json({ draft, heard, usage: out?.usage ?? null });
   } catch (e) {
     console.error(e);
     return json({ error: "Something went wrong drafting this invoice." }, 500);

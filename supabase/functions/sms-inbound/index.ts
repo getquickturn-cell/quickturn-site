@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
       ? WELCOME + " We don't recognize this number yet, so reply with your name and business and we'll get you set up."
       : "QuickTurn: We don't recognize this number yet. Reply with your name and business and we'll get you set up.");
     if (firstText) return twiml(WELCOME);
-    if (isDone) return twiml("QuickTurn: Got it! We're putting your invoice together and will text it to you to approve. Reply STOP to opt out.");
+    if (isDone) return twiml("QuickTurn: Got it! We're putting your invoice together and will text it back to you shortly. Reply STOP to opt out.");
     return twiml();
   } catch (e) {
     console.error(e);
