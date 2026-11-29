@@ -339,6 +339,22 @@ test('switching mechanic starts a clean invoice rather than carrying one over', 
 
   store.selectProfile(store.state.profiles[0].id);
   assert.equal(store.state.draft.billTo, '', 'a half-written invoice must not follow the switch');
+  assert.equal(store.state.editingId, null);
+});
+
+test('switching mechanic leaves you on the screen you were already on', () => {
+  // Changing mechanic is a change of context, not a navigation. Being bounced to the queue from
+  // Settings mid-setup means finding your way back to the page you had open.
+  fresh();
+  store.addProfile();
+  const other = store.state.profiles[0].id;
+
+  store.state.view = 'settings';
+  store.selectProfile(other);
+  assert.equal(store.state.view, 'settings');
+
+  store.state.view = 'jobs';
+  store.selectProfile(store.state.profiles[1].id);
   assert.equal(store.state.view, 'jobs');
 });
 

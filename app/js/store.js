@@ -347,11 +347,22 @@ export function deleteProfile(id) {
   toast('Mechanic removed');
 }
 
+/**
+ * Switch which mechanic the app is working as.
+ *
+ * Stays on whatever screen you are on. Changing mechanic is a change of context, not a
+ * navigation — being thrown back to the queue from Settings mid-setup means finding your way
+ * back to the page you were already on.
+ *
+ * The draft still resets, because an invoice half-written for one mechanic cannot carry over to
+ * another: it would keep the first mechanic's rates, numbering and business details.
+ */
 export function selectProfile(id) {
   if (id === state.currentId) return;
+  const stayOn = state.view;
   state.currentId = id;
   startNew();
-  state.view = 'jobs';
+  state.view = stayOn;
 }
 
 // ---------------------------------------------------------------------------
