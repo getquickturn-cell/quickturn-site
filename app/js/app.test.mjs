@@ -79,6 +79,44 @@ test('no template references a binding its setup() does not return', async () =>
   }
 });
 
+/**
+ * No class name may be both a standalone container and a modifier on something else.
+ *
+ * This caught a real bug the moment it was written. `.wrap` styled the page container, and
+ * `.row.wrap` was an unrelated modifier for a wrapping button row — so the container rule silently
+ * applied to all five of those rows, giving them `flex-direction: column`, the page's max-width
+ * and the page's padding. Nothing errors; the layout is just quietly wrong.
+ *
+ * Deliberate base/modifier pairs like `.btn` + `.btn.primary` are fine and not flagged: the base
+ * class leads the compound, which is exactly when inheriting the base rule is intended.
+ */
+test('no CSS class is both a standalone rule and a modifier on another class', async () => {
+  // Comments first: prose about a class is not a rule, and these comments name classes by design.
+  const css = (await readFile(join(here, '..', 'app.css'), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '');
+
+  const standalone = new Set();
+  const modifierOf = new Map();
+
+  // Selector text is everything before a `{` that is not an at-rule or a declaration.
+  for (const m of css.matchAll(/(^|\})\s*([^{}@]+?)\s*\{/g)) {
+    for (const selector of m[2].split(',')) {
+      for (const unit of selector.trim().split(/[\s>+~]+/)) {
+        const classes = [...unit.matchAll(/\.([a-zA-Z_-][\w-]*)/g)].map((c) => c[1]);
+        if (!classes.length || /^[a-zA-Z]/.test(unit)) continue;   // skip element/pseudo units
+        if (classes.length === 1) standalone.add(classes[0]);
+        // Anything after the first class is a modifier on that first class, not a base itself.
+        else for (const cls of classes.slice(1)) modifierOf.set(cls, unit);
+      }
+    }
+  }
+
+  for (const [cls, unit] of modifierOf) {
+    assert.ok(!standalone.has(cls),
+      `".${cls}" has its own rule AND is used as a modifier in "${unit}" — `
+      + `the standalone rule silently applies to every "${unit}" element. Rename one of them.`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------

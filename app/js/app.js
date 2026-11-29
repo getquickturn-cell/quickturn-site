@@ -56,7 +56,7 @@ const App = {
       </div>
     </header>
 
-    <main class="wrap">
+    <main class="page">
       <SignIn v-if="needsSignIn" />
       <component :is="view" />
     </main>
