@@ -107,8 +107,25 @@ export async function requestCode(email) {
     method: 'POST', body: JSON.stringify({ email, create_user: false }),
   });
   if (r.ok) return { ok: true };
+
   const detail = await r.json().catch(() => ({}));
-  return { ok: false, error: detail.msg || detail.error_description || 'That email is not set up yet. Ask Aaron to invite you.' };
+  const raw = detail.msg || detail.error_description || '';
+
+  // "Signups not allowed for otp" is GoTrue saying the address has no account, because the
+  // project has sign-ups disabled. Read literally it sounds like a broken feature; what it
+  // actually means is that somebody has to add the user in Supabase first.
+  if (/signups? not allowed/i.test(raw)) {
+    return {
+      ok: false,
+      error: 'That email has no QuickTurn account yet. Someone needs to add it in Supabase '
+        + '(Authentication → Users → Add user, with Auto Confirm ticked).',
+    };
+  }
+  if (/rate limit|too many/i.test(raw)) {
+    return { ok: false, error: 'Too many codes requested. Wait a minute and try again.' };
+  }
+
+  return { ok: false, error: raw || 'Could not send a code to that address.' };
 }
 
 export async function verifyCode(email, code) {

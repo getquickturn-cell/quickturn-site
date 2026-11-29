@@ -6,7 +6,7 @@
  * it opens in the mail app's built-in browser instead and the session lands nowhere useful.
  */
 
-import { computed, onUnmounted, reactive, ref } from '../../vendor/vue.esm-browser.prod.js';
+import { nextTick, onUnmounted, reactive, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { redirectError } from '../cloud.js';
 
@@ -39,19 +39,6 @@ export default {
     const codeEl = ref(null);
     let timer = null;
 
-    /**
-     * How many digit cells to draw.
-     *
-     * Not a fixed number, because the project's OTP length is a dashboard setting between 6 and
-     * 10 and the app deliberately accepts any of them. Six cells to start, growing if the code
-     * turns out to be longer — rather than drawing ten boxes for a six-digit code, or six for an
-     * eight-digit one and looking like it will not fit.
-     */
-    const cellCount = computed(() => Math.min(Math.max(MIN_CODE, form.code.length), MAX_CODE));
-
-    /** Clicking anywhere on the cells focuses the one real input underneath them. */
-    const focusCode = () => codeEl.value && codeEl.value.focus();
-
     function startCooldown() {
       resendIn.value = RESEND_COOLDOWN;
       clearInterval(timer);
@@ -67,7 +54,12 @@ export default {
 
     async function sendCode({ again = false } = {}) {
       const email = form.email.trim();
-      if (!email) { form.error = 'Enter your email.'; return; }
+      // Caught here rather than sent, because Supabase answers an address it cannot find with
+      // "Signups not allowed for otp" — which reads as the app being broken, not as a typo.
+      if (!/^\S+@\S+\.\S+$/.test(email)) {
+        form.error = email ? 'That does not look like a complete email address.' : 'Enter your email.';
+        return;
+      }
 
       form.busy = true;
       form.error = '';
@@ -79,6 +71,12 @@ export default {
       form.stage = 'code';
       resent.value = again;
       startCooldown();
+
+      // Land the cursor in the code box: the next thing anyone does is type the code, and on a
+      // phone this also raises the keyboard without a second tap. select() so a resent code
+      // overwrites whatever was half-typed rather than appending to it.
+      await nextTick();
+      if (codeEl.value) { codeEl.value.focus(); codeEl.value.select(); }
     }
 
     /**
@@ -121,7 +119,7 @@ export default {
 
     return {
       form, resendIn, resent, sendCode, verify, resend, changeEmail, onCodeInput,
-      codeEl, cellCount, focusCode, maxCode: MAX_CODE, state: store.state,
+      codeEl, maxCode: MAX_CODE, state: store.state,
     };
   },
 
@@ -151,21 +149,9 @@ export default {
         </p>
 
         <div class="row">
-          <!-- One real input behind the cells, rather than a box per digit. Separate inputs
-               break pasting a code and break the phone's own SMS autofill, which are the two
-               ways anyone actually enters this. -->
-          <div class="code-field" @click="focusCode">
-            <input ref="codeEl" v-model="form.code" inputmode="numeric"
-                   autocomplete="one-time-code" :maxlength="maxCode" class="code-input"
-                   aria-label="Sign-in code" @input="onCodeInput" @keyup.enter="verify">
-            <div class="code-cells" aria-hidden="true">
-              <span v-for="i in cellCount" :key="i" class="code-cell"
-                    :class="{ filled: form.code[i - 1], next: i - 1 === form.code.length }">
-                {{ form.code[i - 1] || '' }}
-              </span>
-            </div>
-          </div>
-
+          <input v-model="form.code" inputmode="numeric" autocomplete="one-time-code"
+                 :maxlength="maxCode" class="code" aria-label="Sign-in code" ref="codeEl"
+                 @input="onCodeInput" @keyup.enter="verify">
           <button class="btn primary" :disabled="form.busy" @click="verify">
             {{ form.busy ? 'Checking…' : 'Sign in' }}
           </button>
