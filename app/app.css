@@ -64,7 +64,7 @@ body {
   border: 0;
   background: none;
   color: inherit;
-  font: 700 23px/1 inherit;
+  font: 700 26px/1 inherit;
   letter-spacing: -0.01em;
   cursor: pointer;
   padding: 8px 0;
@@ -72,15 +72,86 @@ body {
 
 /* Only the icon goes on the dark bar. The full logo carries a charcoal wordmark that all but
    disappears against it; the icon is solid brand orange and reads at any size. */
-.brand-mark { width: 28px; height: 28px; display: block; }
+.brand-mark { width: 34px; height: 34px; display: block; }
 
-.top-right { display: flex; align-items: center; gap: 12px; }
+.top-right { display: flex; align-items: center; gap: 10px; }
 .cloud { font-size: 13px; opacity: 0.7; }
 
 /* Header links sit on the dark bar, so they cannot inherit the light-background hover colour —
    that turned the Settings link near-black on near-black and read as the text vanishing. */
 .top .btn.link { color: var(--accent-ink); opacity: 0.85; font-size: 16px; }
 .top .btn.link:hover { color: var(--accent-ink); opacity: 1; }
+
+/* ---------- Who you are invoicing as ---------- */
+
+/* A native select, restyled rather than replaced: the OS picker is better on a phone than any
+   menu built here, and it already handles keyboard, scroll and dismissal. */
+.who { position: relative; margin: 0; display: flex; }
+
+.who select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: auto;
+  margin: 0;
+  padding: 8px 30px 8px 12px;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--accent-ink);
+  font: 600 16px/1.2 var(--font);
+  cursor: pointer;
+  max-width: 190px;
+  text-overflow: ellipsis;
+}
+.who select:hover { background: rgb(255 255 255 / 0.15); }
+.who select:focus { outline: 2px solid rgb(255 255 255 / 0.6); outline-offset: 1px; }
+
+/* The options themselves render in the OS dropdown, which is light, so they need dark text. */
+.who option { color: var(--ink); background: #fff; }
+
+/* The caret, drawn here because appearance:none removes the native one. */
+.who::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -5px;
+  border-right: 2px solid var(--accent-ink);
+  border-bottom: 2px solid var(--accent-ink);
+  transform: rotate(45deg);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+.icon-btn:hover { background: rgb(255 255 255 / 0.15); }
+.icon-btn:focus-visible { outline: 2px solid rgb(255 255 255 / 0.6); outline-offset: 1px; }
+
+/* Visible to a screen reader, not on screen. The select needs a label; the header has no room
+   to print one next to a control whose own value already says what it is. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 .count {
   min-width: 22px;
@@ -103,7 +174,9 @@ body {
 .page {
   max-width: 720px;
   margin: 0 auto;
-  padding: 16px 16px 64px;
+  /* The bottom padding clears the selection bar, so the last invoice row stays reachable
+     instead of sitting underneath it. */
+  padding: 16px 16px 104px;
   display: flex;
   flex-direction: column;
   gap: var(--gap);
@@ -301,7 +374,6 @@ input.code {
 .row input { margin-top: 0; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-.sticky-actions { position: sticky; bottom: 8px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
 .chips li {
@@ -345,6 +417,49 @@ input.code {
 .msg-body { display: block; }
 .msg-when { display: block; color: var(--muted); font-size: 12px; }
 .msg-text { display: block; white-space: pre-wrap; }
+
+/* ---------- Selection bar ---------- */
+
+/* Rises from the bottom once texts are picked. Fixed rather than sticky so it is in the same
+   place whether the queue is two messages or forty, and gone entirely when there is nothing to
+   act on — a row of permanently disabled buttons teaches people to ignore that corner. */
+.selbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -8px 24px rgb(15 23 42 / 0.12);
+  /* Clears the home indicator on a phone; resolves to plain padding everywhere else. */
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.selbar-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.selbar-count { font-weight: 600; font-size: 15px; }
+.selbar-actions { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+.btn.ghost-on-bar { border-color: transparent; color: var(--muted); }
+.btn.ghost-on-bar:hover { border-color: #d1d5db; color: var(--ink); }
+
+@media (max-width: 480px) {
+  /* On a narrow screen the count would push the buttons onto their own cramped line, so it
+     takes the full width and the buttons spread underneath it. */
+  .selbar-count { flex: 1 1 100%; }
+  .selbar-actions { margin-left: 0; width: 100%; }
+  .selbar-actions .btn { flex: 1 1 auto; }
+}
+
+.rise-enter-active, .rise-leave-active { transition: transform 0.18s ease, opacity 0.18s ease; }
+.rise-enter-from, .rise-leave-to { transform: translateY(100%); opacity: 0; }
 
 /* ---------- Charges ---------- */
 

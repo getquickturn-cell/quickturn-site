@@ -58,6 +58,7 @@ export default {
 
     return {
       state, groups, invoices, selectedCount, when, toggle, selectGroup, money,
+      clearSelection: () => { state.selectedMessages = []; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
@@ -103,13 +104,6 @@ export default {
             </label>
           </div>
 
-          <div class="actions sticky-actions">
-            <button class="btn primary" :disabled="!selectedCount || state.busy === 'draft'"
-                    @click="draftFromSelected">
-              {{ state.busy === 'draft' ? 'Drafting…' : 'Draft invoice' + (selectedCount ? ' (' + selectedCount + ')' : '') }}
-            </button>
-            <button class="btn" :disabled="!selectedCount" @click="ignoreSelected">Not a job</button>
-          </div>
         </template>
       </div>
 
@@ -132,6 +126,25 @@ export default {
           </tbody>
         </table>
       </div>
+
+      <!-- What you can do with the texts you picked, pinned where your thumb already is and
+           absent until there is something to act on. -->
+      <Transition name="rise">
+        <div v-if="selectedCount" class="selbar">
+          <div class="selbar-inner">
+            <span class="selbar-count">
+              {{ selectedCount }} text{{ selectedCount > 1 ? 's' : '' }} selected
+            </span>
+            <div class="selbar-actions">
+              <button class="btn ghost-on-bar" @click="clearSelection">Clear</button>
+              <button class="btn" @click="ignoreSelected">Not a job</button>
+              <button class="btn primary" :disabled="state.busy === 'draft'" @click="draftFromSelected">
+                {{ state.busy === 'draft' ? 'Drafting…' : 'Draft invoice' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
     </div>
   `,
 };

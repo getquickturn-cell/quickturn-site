@@ -29,9 +29,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 test('every component template compiles', async () => {
   const dir = join(here, 'components');
   const files = (await readdir(dir)).filter((f) => f.endsWith('.js'));
-  assert.ok(files.length >= 5, `expected the component files, found ${files.length}`);
+  assert.ok(files.length >= 6, `expected the component files, found ${files.length}`);
 
-  for (const file of [...files.map((f) => join(dir, f)), join(here, 'app.js')]) {
+  for (const file of files.map((f) => join(dir, f))) {
     const source = await readFile(file, 'utf8');
     const match = source.match(/template:\s*`([\s\S]*?)`,?\s*\n\};/);
     assert.ok(match, `no template found in ${file}`);
@@ -53,8 +53,9 @@ test('every component template compiles', async () => {
  * reaches the pilot as a silently empty field. This runs setup() for real and compares its keys
  * against the identifiers the compiler says the template resolves from scope — no guessing.
  *
- * app.js is excluded because importing it mounts the app, which needs a real DOM. Its template is
- * still compiled by the test above.
+ * Running setup() also catches a reference to a variable that no longer exists, which is a white
+ * screen rather than a blank field. That is why the root component lives in components/AppRoot.js
+ * and app.js is now nothing but the mount: everything with logic in it has to be importable here.
  */
 test('no template references a binding its setup() does not return', async () => {
   const { init } = await import('./store.js');
