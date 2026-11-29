@@ -269,6 +269,17 @@ body {
   font-size: 14px;
 }
 .note.inline { margin: 0; padding: 0; background: none; }
+
+/* Breaks a long form into named groups without adding another heading level. */
+.note.sub-head {
+  margin: 20px 0 2px;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.card > .note.sub-head:first-of-type { margin-top: 4px; }
 .note.warn { background: var(--warn-bg); color: var(--warn-ink); }
 .note.ask { background: var(--ask-bg); color: var(--ask-ink); }
 .note.ok { background: var(--ok-bg); color: var(--ok-ink); }
