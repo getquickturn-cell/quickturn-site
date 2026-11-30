@@ -58,7 +58,7 @@ export default {
     return {
       state, view, signedOut, busyLabel,
       openSettings: () => { state.view = 'settings'; },
-      goJobs: () => { state.view = 'jobs'; },
+      goJobs: store.leaveReview,
     };
   },
 

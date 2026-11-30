@@ -31,6 +31,9 @@ export default {
     const totals = computed(() => calc(profile.value, state.draft));
     const missing = computed(() => store.missing());
     const missingDetails = computed(() => store.missingDetails());
+
+    /** Which of the banner's gaps this field is. Lets the form show where, not only what. */
+    const needs = (label) => missing.value.includes(label);
     const invoiceNumber = computed(() => store.currentInvoice().number);
 
     /** A charge's own amount, so each row can show what it contributes. */
@@ -67,7 +70,7 @@ export default {
     }
 
     return {
-      state, notes, showTruck, profile, totals, missing, missingDetails, invoiceNumber, partAmount, hasContext,
+      state, notes, showTruck, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
       money, num, onPhotos, deletable, discard,
       draftWithAI: () => store.draftWithAI(notes.value),
       persist: store.persist,
@@ -80,7 +83,7 @@ export default {
       textInvoice: () => store.textInvoiceToMechanic(renderInvoicePng),
       downloadCsv: store.downloadCsv,
       print: () => window.print(),
-      back: () => { state.view = 'jobs'; },
+      back: store.leaveReview,
     };
   },
 
@@ -139,12 +142,14 @@ export default {
         <h2>Job</h2>
 
         <label>Bill to
-          <input v-model="state.draft.billTo" @input="persist" placeholder="Mountain Freight LLC">
+          <input v-model="state.draft.billTo" :class="{ gap: needs('who to bill') }"
+                 @input="persist" placeholder="Mountain Freight LLC">
         </label>
 
         <div class="grid-2">
           <label>Date
-            <input v-model="state.draft.date" type="date" @input="persist">
+            <input v-model="state.draft.date" type="date" :class="{ gap: needs('job date') }"
+                   @input="persist">
           </label>
           <label>PO number <span class="opt">optional</span>
             <input v-model="state.draft.po" @input="persist">
@@ -152,7 +157,8 @@ export default {
         </div>
 
         <label>What was done
-          <textarea v-model="state.draft.work" rows="3" @input="persist"
+          <textarea v-model="state.draft.work" rows="3" :class="{ gap: needs('what was done') }"
+                    @input="persist"
                     placeholder="Replaced starter, tested charging system."></textarea>
         </label>
 
@@ -182,7 +188,8 @@ export default {
 
         <div class="charge">
           <label class="charge-input">Labor hours
-            <input v-model="state.draft.laborHours" inputmode="decimal" @input="persist">
+            <input v-model="state.draft.laborHours" inputmode="decimal"
+                   :class="{ gap: needs('labor hours or a flat charge') }" @input="persist">
           </label>
           <span class="charge-math">
             × {{ money(profile.laborRate) }}/hr
@@ -227,7 +234,8 @@ export default {
         <div v-for="(part, i) in state.draft.parts" :key="i" class="part">
           <input v-model="part.desc" class="part-desc" placeholder="Starter, remanufactured" @input="persist">
           <input v-model="part.qty" class="part-qty" inputmode="decimal" placeholder="1" @input="persist">
-          <input v-model="part.cost" class="part-cost" inputmode="decimal" placeholder="cost" @input="persist">
+          <input v-model="part.cost" class="part-cost" inputmode="decimal" placeholder="cost"
+                 :class="{ gap: part.desc && !num(part.cost) }" @input="persist">
           <span class="part-amt">{{ money(partAmount(part)) }}</span>
           <button class="btn x" @click="removePart(i)">×</button>
         </div>

@@ -722,6 +722,46 @@ test('a blank invoice bills as the selected mechanic', () => {
   assert.notEqual(second.id, first.id);
 });
 
+test('leaving review keeps a half-written invoice', () => {
+  // It used to live only in state.draft, so the next job drafted from the queue replaced it
+  // and the work was gone with nothing said.
+  fresh();
+  store.state.view = 'review';
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.laborHours = 2;
+
+  store.leaveReview();
+
+  assert.equal(store.state.view, 'jobs');
+  assert.equal(store.state.invoices.length, 1, 'findable in the Invoices tab, not lost');
+  assert.equal(store.state.invoices[0].job.billTo, 'Mountain Freight');
+  assert.equal(store.state.invoices[0].status, 'Draft');
+});
+
+test('leaving review on an untouched invoice saves nothing', () => {
+  // Opening the screen and backing out must not litter the list with empty drafts.
+  fresh();
+  store.startNew();
+  store.leaveReview();
+  assert.equal(store.state.invoices.length, 0);
+});
+
+test('leaving review keeps edits to an invoice already saved', () => {
+  fresh();
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Starter';
+  store.state.draft.laborHours = 2;
+  const saved = store.saveInvoice();
+
+  store.state.view = 'review';
+  store.state.draft.laborHours = 5;
+  store.leaveReview();
+
+  assert.equal(store.state.invoices.length, 1, 'still one invoice, not a second copy');
+  assert.equal(store.state.invoices[0].id, saved.id);
+  assert.equal(store.state.invoices[0].job.laborHours, 5, 'the correction survived');
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.

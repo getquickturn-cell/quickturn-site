@@ -142,6 +142,16 @@ export const draftProfile = () =>
 export const totals = () => calc(draftProfile(), state.draft);
 export const missing = () => missingRequired(state.draft);
 
+/** Whether the draft holds anything a person typed or the AI found. */
+export const draftHasContent = () => {
+  const j = state.draft;
+  const text = (v) => !!String(v || '').trim();
+  return text(j.billTo) || text(j.work) || text(j.po) || text(j.unit) || text(j.vehicle)
+    || num(j.laborHours) || num(j.driveHours) || j.roadCall
+    || (j.parts || []).some((p) => text(p.desc) || num(p.cost))
+    || (j.extras || []).some((x) => text(x.desc) || num(x.amount));
+};
+
 /** The same question asked of the business sending the invoice, not the job on it. */
 export const missingDetails = () => missingBusiness(draftProfile());
 
@@ -432,6 +442,22 @@ export function saveInvoice() {
   guard('invoice', () => cloud.saveInvoice(inv, p));
   linkUsedMessages(inv.id);
   return inv;
+}
+
+/**
+ * Leave the review screen, keeping whatever is on it.
+ *
+ * An unsaved draft used to live only in `state.draft`, so the next job drafted from the queue
+ * silently replaced it — half an invoice gone with nothing said. Saving on the way out puts it
+ * in the Invoices tab as a Draft, where it can be found and finished.
+ */
+export function leaveReview() {
+  if (state.view === 'review' && draftHasContent()) {
+    const isNew = !state.editingId;
+    const inv = saveInvoice();
+    if (isNew) toast(`Kept as draft #${inv.number}`);
+  }
+  state.view = 'jobs';
 }
 
 export function markSent(id) {

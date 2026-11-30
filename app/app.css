@@ -349,6 +349,14 @@ input:focus, textarea:focus {
 /* One input, not a box per digit. Tabular figures keep the digits on an even rhythm and the
    letter-spacing gives them room, which is what the per-digit boxes were there for. Sized for
    the longest code Supabase can issue (10 digits), not the shortest. */
+/* The field the "needs before sending" banner is talking about. Naming a gap is not the same
+   as showing where it is, especially once the form is long enough to scroll. */
+input.gap, textarea.gap {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+input.gap:focus, textarea.gap:focus { outline-color: #d97706; border-color: #d97706; }
+
 input.code {
   height: 54px;
   font: 600 22px/1 var(--font);
@@ -478,7 +486,15 @@ input.code {
 .signin .row { justify-content: center; align-items: stretch; }
 .signin .row .btn { min-height: 0; }
 
-.signin input.code { max-width: 300px; }
+.signin /* The field the "needs before sending" banner is talking about. Naming a gap is not the same
+   as showing where it is, especially once the form is long enough to scroll. */
+input.gap, textarea.gap {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+input.gap:focus, textarea.gap:focus { outline-color: #d97706; border-color: #d97706; }
+
+input.code { max-width: 300px; }
 
 /* The secondary actions read as one line of choices under the form, not as stacked buttons. */
 .signin .row.wrap { justify-content: center; gap: 20px; margin-top: 4px; }
