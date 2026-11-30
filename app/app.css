@@ -545,6 +545,28 @@ input.code {
 .job-group.locked { opacity: 0.45; }
 .job-group.locked .msg { cursor: not-allowed; }
 
+/* A message and anything hanging off it. The photo control sits outside the label so clicking
+   it does not tick the message's checkbox. */
+.msg-row { border-top: 1px solid var(--line); padding: 4px 0 8px; }
+.msg-row:first-of-type { border-top: 0; }
+
+.msg-photos { padding-left: 32px; }
+
+.shots { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+
+/* Big enough to read a part number off, small enough that four fit on a row. Full size opens
+   in a new tab. */
+.shot {
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: block;
+  background: #f3f4f6;
+}
+.shot:hover { border-color: var(--accent); }
+
 .msg { display: flex; gap: 10px; margin: 8px 0 0; font-weight: 400; }
 .msg input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; }
 .msg-body { display: block; }

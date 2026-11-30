@@ -10,6 +10,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
+import { loadMedia } from '../cloud.js';
 import { money } from '../core.js';
 
 export default {
@@ -99,6 +100,36 @@ export default {
       state.selectedMessages = allOn ? [] : ids;
     };
 
+    /**
+     * Receipt photos, fetched one message at a time when asked for.
+     *
+     * Twilio's media URLs need Basic auth, so the browser cannot load them directly — the edge
+     * function hands back the bytes. They are full-size phone photos, so nothing is fetched
+     * until somebody wants to look at one.
+     */
+    const shots = ref({});
+
+    const photoCount = (m) =>
+      (m.media || []).filter((x) => String(x.content_type || '').startsWith('image/')).length;
+
+    async function togglePhotos(m) {
+      const open = shots.value[m.id];
+      if (open) { delete shots.value[m.id]; shots.value = { ...shots.value }; return; }
+
+      shots.value = { ...shots.value, [m.id]: { loading: true, images: [], error: '' } };
+      const result = await loadMedia(m.id);
+      shots.value = {
+        ...shots.value,
+        [m.id]: {
+          loading: false,
+          images: result.ok ? result.images : [],
+          error: result.ok ? '' : result.error,
+        },
+      };
+    }
+
+    const dataUrl = (img) => `data:${img.media_type};base64,${img.data}`;
+
     const toggleInvoiceTexts = (id) => {
       openInvoiceTexts.value = openInvoiceTexts.value === id ? null : id;
     };
@@ -106,7 +137,7 @@ export default {
     return {
       state, tab, go, groups, invoices, waiting, archived, selectedCount, locked,
       refreshing, refresh, when, money, toggle, selectGroup,
-      openInvoiceTexts, toggleInvoiceTexts,
+      openInvoiceTexts, toggleInvoiceTexts, shots, photoCount, togglePhotos, dataUrl,
       messagesFor: store.messagesFor,
       clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
@@ -166,17 +197,37 @@ export default {
               <span v-if="locked(group)" class="scope">Tap the name to switch to these</span>
             </div>
 
-            <label v-for="m in group.messages" :key="m.id" class="msg">
-              <input type="checkbox" :checked="state.selectedMessages.includes(m.id)"
-                     :disabled="locked(group)" @change="toggle(m.id)">
-              <span class="msg-body">
-                <span class="msg-when">{{ when(m.received_at) }}</span>
-                <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
-                <span v-if="(m.media || []).length" class="tag">
-                  {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
+            <div v-for="m in group.messages" :key="m.id" class="msg-row">
+              <label class="msg">
+                <input type="checkbox" :checked="state.selectedMessages.includes(m.id)"
+                       :disabled="locked(group)" @change="toggle(m.id)">
+                <span class="msg-body">
+                  <span class="msg-when">{{ when(m.received_at) }}</span>
+                  <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
+                  <span v-if="(m.media || []).length" class="tag">
+                    {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+
+              <!-- Outside the label on purpose: inside it, clicking would tick the checkbox. -->
+              <div v-if="photoCount(m)" class="msg-photos">
+                <button class="btn link" @click="togglePhotos(m)">
+                  {{ shots[m.id] ? 'Hide' : 'View' }}
+                  {{ photoCount(m) }} photo{{ photoCount(m) > 1 ? 's' : '' }}
+                </button>
+
+                <span v-if="shots[m.id] && shots[m.id].loading" class="spinner" aria-hidden="true"></span>
+                <p v-if="shots[m.id] && shots[m.id].error" class="note warn">{{ shots[m.id].error }}</p>
+
+                <div v-if="shots[m.id] && shots[m.id].images.length" class="shots">
+                  <a v-for="(img, i) in shots[m.id].images" :key="i"
+                     :href="dataUrl(img)" target="_blank" rel="noopener">
+                    <img class="shot" :src="dataUrl(img)" alt="Receipt photo from the mechanic">
+                  </a>
+                </div>
+              </div>
+            </div>
           </div>
         </template>
 

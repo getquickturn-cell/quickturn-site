@@ -340,6 +340,19 @@ export async function draft({ notes, images, messageIds }) {
 }
 
 /**
+ * A message's photo attachments, as data the browser can render.
+ *
+ * Fetched on demand rather than with the queue: these are full-size phone photos, and pulling
+ * every one for every waiting job would make opening the queue slow for the sake of pictures
+ * nobody has asked to see.
+ */
+export async function loadMedia(messageId) {
+  const { ok, data } = await callFunction({ action: 'media', messageId });
+  if (!ok) return { ok: false, error: data.error || 'Could not load the photos.' };
+  return { ok: true, images: data.images || [] };
+}
+
+/**
  * Text the finished invoice image to the mechanic.
  *
  * The function uploads the PNG to the private `invoices` bucket and sends it as an MMS attachment.

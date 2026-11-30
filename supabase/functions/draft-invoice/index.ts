@@ -219,6 +219,56 @@ async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Prom
   return json({ sent: true, sid: tj.sid, status: tj.status });
 }
 
+/**
+ * Hand back a message's photo attachments as base64, so the queue can show them.
+ *
+ * Twilio media URLs require Basic auth, so a browser cannot load one directly — an <img> tag
+ * gets a 401. This returns the bytes to a signed-in caller instead, which is the smallest way
+ * to let the team check a part cost against the receipt without opening the database.
+ *
+ * Nothing is stored. The image is fetched and passed straight through, so this adds no storage
+ * and leaves Twilio as the only copy.
+ */
+async function fetchMedia(body: Record<string, unknown>, supaUrl: string): Promise<Response> {
+  const id = Number(body.messageId);
+  if (!Number.isFinite(id) || id <= 0) return json({ error: "Which message?" }, 400);
+
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const r = await fetch(`${supaUrl}/rest/v1/inbound_messages?select=media&id=eq.${id}&limit=1`, {
+    headers: { apikey: service, Authorization: `Bearer ${service}` },
+  });
+  const rows = r.ok ? await r.json() : [];
+  const media = rows[0]?.media ?? [];
+
+  const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
+  const tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
+
+  const images: { media_type: string; data: string }[] = [];
+  for (const m of media) {
+    const type = String(m.content_type ?? "");
+    if (!type.startsWith("image/")) continue;
+    if (images.length >= MAX_IMAGES) break;
+
+    // The media link names the Twilio account it belongs to; use that account ID with our token.
+    const urlSid = String(m.url ?? "").match(/Accounts\/(AC[0-9a-f]{32})/i)?.[1] ?? "";
+    const useSid = urlSid || sid;
+    const twAuth: Record<string, string> = useSid && tok
+      ? { Authorization: "Basic " + btoa(`${useSid}:${tok}`) } : {};
+
+    try {
+      const res = await fetch(m.url, { headers: twAuth });
+      if (!res.ok) { console.error("Media fetch failed", res.status, type); continue; }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length > 3_700_000) continue;
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      images.push({ media_type: type, data: btoa(bin) });
+    } catch (_) { /* skip unreadable media */ }
+  }
+
+  return json({ images });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
@@ -240,6 +290,7 @@ Deno.serve(async (req) => {
     // 2) Read and check the request.
     const body = await req.json().catch(() => ({}));
     if (body?.action === "send") return await sendInvoice(body, supaUrl);
+    if (body?.action === "media") return await fetchMedia(body, supaUrl);
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];
 
