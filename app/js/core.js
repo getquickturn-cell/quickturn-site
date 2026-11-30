@@ -187,6 +187,13 @@ export function missingBusiness(profile) {
   if (!has(profile.phone) && !has(profile.email)) {
     missing.push('a phone number or email so the customer can reach them');
   }
+
+  // Separate from the line above, which is about the customer reaching the mechanic. This one
+  // is where the QuickBooks CSV goes: a phone usually cannot open a CSV sent by text, and A2P
+  // forbids links, so an inbox is the only route it has.
+  if (!has(profile.email)) {
+    missing.push('an email address for the CSV');
+  }
   if (!has(profile.payInstructions)) {
     missing.push('how the customer pays');
   }

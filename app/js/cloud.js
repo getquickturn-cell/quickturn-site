@@ -400,6 +400,19 @@ export async function loadMedia(messageId) {
 }
 
 /**
+ * Email the mechanic their QuickBooks CSV, with a PDF of the invoice alongside it.
+ *
+ * A phone often cannot open a CSV sent as an MMS, and A2P forbids links, so there is nowhere to
+ * point them either. The image goes by text because that is what gets forwarded to a customer;
+ * the CSV goes to an inbox because that is where it gets used.
+ */
+export async function emailInvoice(payload) {
+  const { ok, data } = await callFunction({ action: 'email', ...payload });
+  if (!ok) return { ok: false, error: data.error || 'Could not send the email.' };
+  return { ok: true, pdfFailed: !!data.pdfFailed };
+}
+
+/**
  * Text the finished invoice image to the mechanic.
  *
  * The function uploads the PNG to the private `invoices` bucket and sends it as an MMS attachment.

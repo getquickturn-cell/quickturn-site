@@ -9,7 +9,7 @@ import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
   applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingBusiness,
-  missingRequired, normPhone, num, smsPhonesOf, today,
+  missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
 const STORE_KEY = 'qt_invoice_v1';
@@ -880,6 +880,10 @@ export async function textInvoiceToMechanic(renderPng) {
     markSent(inv.id);
     state.sendStatus = 'Texted to ' + to;
     toast('Invoice texted');
+
+    // The image is forwarded to the customer; the CSV is for the mechanic's own books. Emailed
+    // after the text rather than with it, so one failing says so without hiding the other.
+    await emailCsvAndPdf(p, inv, png, to);
   } catch (err) {
     console.error(err);
     state.sendStatus = 'Could not send. Check your connection and try again.';
@@ -908,6 +912,38 @@ export function downloadInvoiceImage(renderPng) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 
   toast(`${name} saved — open it on a phone to check it reads`);
+}
+
+/**
+ * Send the CSV and a PDF to the mechanic's own inbox.
+ *
+ * Reports its own outcome into sendStatus rather than throwing: the invoice has already reached
+ * the mechanic by text at this point, and "it all failed" would be the wrong thing to say.
+ */
+async function emailCsvAndPdf(p, inv, png, textedTo) {
+  if (!String(p.email || '').trim()) {
+    state.sendStatus = `Texted to ${textedTo}. No email on file, so the CSV was not sent — `
+      + 'add one in Settings.';
+    return;
+  }
+
+  const result = await cloud.emailInvoice({
+    to: p.email.trim(),
+    csv: csvFor([inv], () => p),
+    png,
+    invoiceId: inv.id,
+    number: String(inv.number),
+    billTo: inv.job.billTo || 'a customer',
+    total: money(calc(p, inv.job).total),
+  });
+
+  if (!result.ok) {
+    state.sendStatus = `Texted to ${textedTo}, but the email failed: ${result.error}`;
+    return;
+  }
+  state.sendStatus = result.pdfFailed
+    ? `Texted to ${textedTo} and emailed the CSV to ${p.email} — the PDF could not be built.`
+    : `Texted to ${textedTo}, CSV and PDF emailed to ${p.email}.`;
 }
 
 /** Download the QuickBooks CSV for this one invoice. */

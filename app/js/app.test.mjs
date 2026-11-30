@@ -896,6 +896,7 @@ test('a complete job that bills nothing is blocked', () => {
   // The failure a correct-looking invoice hides: real line items, right layout, nothing owed.
   const p = fresh();
   p.businessName = 'Smith Diesel';
+  p.email = 'bud@smithdiesel.com';
   p.payInstructions = 'Check to Smith Diesel LLC';
   p.laborRate = 0;
 
@@ -918,6 +919,7 @@ test('an unfinished invoice is not also told it bills nothing', () => {
   // It bills nothing because it is empty; saying so twice is noise over the real gap.
   const p = fresh();
   p.businessName = 'Smith Diesel';
+  p.email = 'bud@smithdiesel.com';
   p.payInstructions = 'Check to Smith Diesel LLC';
 
   assert.ok(store.missing().length, 'the job is incomplete');

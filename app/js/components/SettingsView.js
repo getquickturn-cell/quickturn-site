@@ -124,7 +124,9 @@ export default {
         <label>Business name <input v-model="profile.businessName" @input="touch"></label>
         <div class="grid-2">
           <label>Owner name <input v-model="profile.ownerName" @input="touch"></label>
-          <label>Email <input v-model="profile.email" type="email" @input="touch"></label>
+          <label>Email <span class="opt">where their QuickBooks CSV is sent</span>
+            <input v-model="profile.email" type="email" @input="touch">
+          </label>
           <label>Business phone <input v-model="profile.phone" inputmode="tel" @input="touch"></label>
           <label>Address <input v-model="profile.address" @input="touch"></label>
         </div>

@@ -282,6 +282,116 @@ async function fetchMedia(body: Record<string, unknown>, supaUrl: string): Promi
   return json({ images });
 }
 
+/** Base64 of a UTF-8 string. btoa alone throws on anything outside Latin-1, and a customer
+ *  name with an accent or a dash is enough to do it. */
+function b64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/**
+ * Wrap the invoice image in a PDF, rather than laying one out again.
+ *
+ * The texted image, the printed page and this attachment are then the same document -- a second
+ * renderer is a second thing that can disagree about what the customer owes. Imported lazily so
+ * drafting, which runs far more often, does not pay for a PDF library it never uses.
+ */
+async function pngToPdf(pngBase64: string): Promise<string | null> {
+  try {
+    const { PDFDocument } = await import("https://esm.sh/pdf-lib@1.17.1");
+    const bytes = Uint8Array.from(atob(pngBase64), (c) => c.charCodeAt(0));
+
+    const doc = await PDFDocument.create();
+    const img = await doc.embedPng(bytes);
+
+    // US Letter with a half-inch margin, the invoice scaled to fit and pinned to the top.
+    const PAGE_W = 612, PAGE_H = 792, MARGIN = 36;
+    const scale = Math.min((PAGE_W - MARGIN * 2) / img.width, (PAGE_H - MARGIN * 2) / img.height, 1);
+    const w = img.width * scale, h = img.height * scale;
+
+    const page = doc.addPage([PAGE_W, PAGE_H]);
+    page.drawImage(img, { x: (PAGE_W - w) / 2, y: PAGE_H - MARGIN - h, width: w, height: h });
+    return await doc.saveAsBase64();
+  } catch (err) {
+    // The CSV is the part that has to arrive; a missing PDF is worth saying so about, not
+    // worth losing the email over.
+    console.error("PDF build failed", String(err));
+    return null;
+  }
+}
+
+/**
+ * Email the mechanic their QuickBooks CSV, with a PDF of the invoice alongside it.
+ *
+ * Why email and not text: a phone often cannot open a CSV sent as an MMS, and the A2P
+ * registration forbids links, so there is nowhere to point them either. The image goes by text
+ * because that is what a mechanic forwards to their customer; the CSV goes to their inbox
+ * because that is where it gets used.
+ */
+async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
+  const to = String(body.to ?? "").trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+    return json({ error: "That mechanic has no usable email address." }, 400);
+  }
+
+  const csv = String(body.csv ?? "");
+  if (!csv) return json({ error: "The CSV is missing." }, 400);
+
+  const key = secret("RESEND_API_KEY", "Resend API key");
+  if (!key) return json({ error: "Emailing isn't set up yet (RESEND_API_KEY is missing)." }, 500);
+  const from = secret("INVOICE_FROM_EMAIL", "Invoice from email") || "QuickTurn <invoices@getquickturn.com>";
+
+  const number = String(body.number ?? "").replace(/[^\w-]/g, "") || "draft";
+  const base = `invoice-${number}`;
+  const attachments: { filename: string; content: string }[] = [
+    { filename: `${base}.csv`, content: b64(csv) },
+  ];
+
+  const png = String(body.png ?? "");
+  let pdfFailed = false;
+  if (png) {
+    const pdf = await pngToPdf(png);
+    if (pdf) attachments.push({ filename: `${base}.pdf`, content: pdf });
+    else pdfFailed = true;
+  }
+
+  const billTo = String(body.billTo ?? "a customer");
+  const total = String(body.total ?? "");
+  const subject = `Invoice ${number} — ${billTo}${total ? ` — ${total}` : ""}`;
+  const lines = [
+    `Invoice ${number} for ${billTo}${total ? `, ${total}` : ""}.`,
+    "",
+    "Attached:",
+    `  ${base}.csv — import straight into QuickBooks`,
+    attachments.length > 1 ? `  ${base}.pdf — a copy of the invoice` : "",
+    "",
+    "The invoice image was texted to you separately; that is the one to forward to your customer.",
+  ].filter(Boolean);
+
+  const r = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to: [to], subject, text: lines.join("\n"), attachments }),
+  });
+
+  const detail = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    console.error("Resend failed", r.status, JSON.stringify(detail).slice(0, 400));
+    return json({ error: `Email failed: ${detail?.message ?? r.status}` }, 502);
+  }
+
+  // The only record of what reached a mechanic's inbox, same as the texting log beside it.
+  console.log("Invoice emailed", JSON.stringify({
+    invoiceId: String(body.invoiceId ?? "") || null, to, number,
+    resendId: detail?.id, attachments: attachments.map((a) => a.filename),
+    at: new Date().toISOString(),
+  }));
+
+  return json({ sent: true, id: detail?.id, pdfFailed });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
@@ -304,6 +414,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     if (body?.action === "send") return await sendInvoice(body, supaUrl);
     if (body?.action === "media") return await fetchMedia(body, supaUrl);
+    if (body?.action === "email") return await emailInvoice(body);
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];
 

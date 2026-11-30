@@ -276,6 +276,7 @@ test('missingBusiness() names what makes an invoice unusable to a customer', () 
   assert.deepEqual(missingBusiness(blankProfile('p1')), [
     "the mechanic's business name",
     'a phone number or email so the customer can reach them',
+    'an email address for the CSV',
     'how the customer pays',
   ], 'a brand-new profile is not ready to invoice anyone');
 
@@ -283,14 +284,20 @@ test('missingBusiness() names what makes an invoice unusable to a customer', () 
     ...blankProfile('p1'),
     businessName: 'Smith Diesel',
     phone: '(303) 555-1234',
+    email: 'bud@smithdiesel.com',
     payInstructions: 'Check to Smith Diesel LLC',
   };
   assert.deepEqual(missingBusiness(ready), []);
 
-  // Either contact route is enough; both being absent is not.
-  assert.deepEqual(missingBusiness({ ...ready, phone: '', email: 'bud@smithdiesel.com' }), []);
-  assert.deepEqual(missingBusiness({ ...ready, phone: '', email: '' }),
-    ['a phone number or email so the customer can reach them']);
+  // Two different jobs for two different addresses: the first is how a customer reaches the
+  // mechanic, the second is where the QuickBooks CSV goes. An email satisfies both; a phone
+  // alone satisfies only the first.
+  assert.deepEqual(missingBusiness({ ...ready, phone: '' }), []);
+  assert.deepEqual(missingBusiness({ ...ready, email: '' }), ['an email address for the CSV']);
+  assert.deepEqual(missingBusiness({ ...ready, phone: '', email: '' }), [
+    'a phone number or email so the customer can reach them',
+    'an email address for the CSV',
+  ]);
 
   // The placeholder name counts as missing, not as a business.
   assert.deepEqual(missingBusiness({ ...ready, businessName: 'New mechanic' }),
@@ -302,6 +309,7 @@ test('missingBusiness() wants a labor rate but tolerates every other zero', () =
     ...blankProfile('p1'),
     businessName: 'Smith Diesel',
     phone: '(303) 555-1234',
+    email: 'bud@smithdiesel.com',
     payInstructions: 'Check to Smith Diesel LLC',
   };
 
