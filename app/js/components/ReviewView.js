@@ -24,6 +24,7 @@ export default {
     const state = store.state;
     const notes = ref('');
     const showTruck = ref(false);
+    const showDrafting = ref(false);
 
     // The mechanic this invoice bills as, which is whoever sent the texts behind it -- not
     // whoever the header picker is showing.
@@ -41,6 +42,13 @@ export default {
       const each = Math.round(num(part.cost) * (1 + num(profile.value.partsMarkup) / 100) * 100) / 100;
       return Math.round((num(part.qty) || 1) * each * 100) / 100;
     };
+
+    /**
+     * The drafting panel used to vanish once the invoice had line items, so a receipt photo
+     * that arrived after the first draft could not reach it — the part just never got billed.
+     * It stays reachable now, folded away once there is something to fold behind.
+     */
+    const draftingOpen = computed(() => !totals.value.lines.length || showDrafting.value);
 
     const hasContext = computed(() =>
       !!notes.value.trim() || state.photos.length > 0 || state.draftMessageIds.length > 0);
@@ -70,7 +78,7 @@ export default {
     }
 
     return {
-      state, notes, showTruck, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
+      state, notes, showTruck, showDrafting, draftingOpen, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
       money, num, onPhotos, deletable, discard,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
@@ -113,9 +121,20 @@ export default {
         </div>
       </div>
 
-      <!-- Drafting: only shown while there is nothing on the invoice yet. -->
-      <div v-if="!totals.lines.length" class="card">
-        <h2>Draft it from the mechanic's words</h2>
+      <!-- Open by default on an empty invoice, a click away once there is one. -->
+      <button v-if="totals.lines.length && !showDrafting" class="btn subtle"
+              @click="showDrafting = true">
+        + Add a late photo or more notes
+      </button>
+
+      <div v-if="draftingOpen" class="card">
+        <div class="card-head">
+          <h2>{{ totals.lines.length ? 'Add to this invoice' : "Draft it from the mechanic's words" }}</h2>
+          <button v-if="totals.lines.length" class="btn link" @click="showDrafting = false">Hide</button>
+        </div>
+        <p v-if="totals.lines.length" class="note">
+          Drafting again only fills blanks — anything already on the invoice is left alone.
+        </p>
         <p v-if="state.draftMessageIds.length" class="note">
           Using {{ state.draftMessageIds.length }} text(s) from the queue.
         </p>
