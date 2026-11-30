@@ -90,6 +90,9 @@ export default {
       save: () => { store.saveInvoice(); store.toast('Saved'); },
       textInvoice: () => store.textInvoiceToMechanic(renderInvoicePng),
       downloadCsv: store.downloadCsv,
+      // The texted image is drawn on a canvas, not from this preview, so it is worth being able
+      // to look at the real one.
+      saveImage: () => store.downloadInvoiceImage(renderInvoicePng),
       print: () => window.print(),
       back: store.leaveReview,
     };
@@ -286,7 +289,10 @@ export default {
       <div class="card preview-card">
         <div class="preview-head">
           <h2>What the customer sees</h2>
-          <button class="btn link" @click="print">Print / PDF</button>
+          <div class="row wrap">
+            <button class="btn link" @click="saveImage">Save the texted image</button>
+            <button class="btn link" @click="print">Print / PDF</button>
+          </div>
         </div>
         <InvoicePaper />
       </div>

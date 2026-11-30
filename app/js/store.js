@@ -9,7 +9,7 @@ import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
   applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingBusiness,
-  missingRequired, num, today,
+  missingRequired, normPhone, num, today,
 } from './core.js';
 
 const STORE_KEY = 'qt_invoice_v1';
@@ -199,7 +199,22 @@ export const archivedProfiles = () => state.profiles.filter((p) => p.archived);
  * mechanics" — which is the default, and the view where a new mechanic's first text has to be
  * noticed.
  */
-const inFilter = (m) => state.queueFilter === 'all' || m.mechanic_id === state.queueFilter;
+/**
+ * Which mechanic a text belongs to.
+ *
+ * Prefers the stored link, falls back to matching the sending number against the profiles. That
+ * fallback is what makes a number added to Settings today pick up the texts it sent yesterday --
+ * the stored link is only ever as good as what was known when the text arrived.
+ */
+export function mechanicIdFor(m) {
+  if (m.mechanic_id && state.profiles.some((p) => p.id === m.mechanic_id)) return m.mechanic_id;
+  const from = normPhone(m.from_phone);
+  if (!from) return null;
+  const match = state.profiles.find((p) => normPhone(p.textFrom || p.phone) === from);
+  return match ? match.id : null;
+}
+
+const inFilter = (m) => state.queueFilter === 'all' || mechanicIdFor(m) === state.queueFilter;
 
 /**
  * A text marked used that belongs to no invoice.
@@ -329,8 +344,34 @@ export async function refreshInbox() {
   if (!state.signedIn) return;
   try {
     state.inbox = (await cloud.loadInbox()) || [];
+    await adoptOrphanedTexts();
   } catch (err) {
     console.error('inbox', err);
+  }
+}
+
+/**
+ * Write the mechanic back onto texts that arrived before their number was known.
+ *
+ * Without this the view could group them correctly while drafting still refused: that guard
+ * requires a real mechanic on the message, and would not find one. A no-op once there is
+ * nothing left to adopt, which is the normal case.
+ */
+async function adoptOrphanedTexts() {
+  const byMechanic = new Map();
+  for (const m of state.inbox) {
+    if (m.mechanic_id) continue;
+    const id = mechanicIdFor(m);
+    if (!id) continue;
+    if (!byMechanic.has(id)) byMechanic.set(id, []);
+    byMechanic.get(id).push(m);
+  }
+  if (!byMechanic.size) return;
+
+  for (const [mechanicId, messages] of byMechanic) {
+    const ids = messages.map((m) => m.id);
+    await guard('adopt', () => cloud.setMessageMechanic(ids, mechanicId));
+    for (const m of messages) m.mechanic_id = mechanicId;
   }
 }
 
@@ -702,15 +743,15 @@ export async function draftFromSelected() {
    * selected in three separate cases. Wrong rates on a customer's invoice are not recoverable
    * once it has been sent, so each case now stops and says what to do.
    */
-  const senders = [...new Set(messages.map((m) => m.mechanic_id || `unknown:${m.from_phone}`))];
+  const senders = [...new Set(messages.map((m) => mechanicIdFor(m) || `unknown:${m.from_phone}`))];
   if (senders.length > 1) {
     state.queueError = 'Those texts are from different mechanics. Pick one mechanic’s texts, '
       + 'since one invoice bills one business at their own rates.';
     return;
   }
 
-  const mechanicId = messages[0].mechanic_id;
-  if (!mechanicId || !state.profiles.some((p) => p.id === mechanicId)) {
+  const mechanicId = mechanicIdFor(messages[0]);
+  if (!mechanicId) {
     state.queueError = `${messages[0].from_phone} isn’t set up as a mechanic yet, so there are `
       + 'no rates to bill this job at. Add that number to a mechanic in Settings, then draft.';
     return;
@@ -774,9 +815,15 @@ const slug = (s) => String(s || 'quickturn').toLowerCase().replace(/[^a-z0-9]+/g
  */
 export async function textInvoiceToMechanic(renderPng) {
   const p = draftProfile();
-  const to = p.textFrom || p.phone;
-  if (!to) {
-    state.sendStatus = 'Add this mechanic’s cell number in Settings first.';
+
+  // E.164, because the function tests /^\+1\d{10}$/ and rejects anything else. The profile holds
+  // whatever was typed — "(303) 555-1234" — which strips to ten digits with no country code and
+  // failed that test every time. normPhone is the same conversion sms_phone already stores.
+  const to = normPhone(p.textFrom || p.phone);
+  if (!/^\+1\d{10}$/.test(to)) {
+    state.sendStatus = p.textFrom || p.phone
+      ? `${p.textFrom || p.phone} is not a 10-digit US mobile number. Fix it in Settings.`
+      : 'Add this mechanic’s cell number in Settings first.';
     return;
   }
 
@@ -813,6 +860,28 @@ export async function textInvoiceToMechanic(renderPng) {
   } finally {
     state.busy = '';
   }
+}
+
+/**
+ * Save the exact image that would be texted.
+ *
+ * The on-screen invoice is HTML and the texted one is drawn on a canvas -- two renderers that
+ * can disagree. This writes the real thing to a file, so "is it readable on a phone" can be
+ * answered by opening it on a phone rather than assumed.
+ */
+export function downloadInvoiceImage(renderPng) {
+  const inv = currentInvoice();
+  const bytes = Uint8Array.from(atob(renderPng(draftProfile(), inv)), (c) => c.charCodeAt(0));
+  const name = `invoice_${inv.number}.png`;
+
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+
+  toast(`${name} saved — open it on a phone to check it reads`);
 }
 
 /** Download the QuickBooks CSV for this one invoice. */

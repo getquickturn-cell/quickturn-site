@@ -54,9 +54,12 @@ export default {
       const source = state.queueTab === 'archived' ? archived.value : waiting.value;
       const byKey = new Map();
       for (const m of source) {
-        const key = m.mechanic_id || m.from_phone;
+        // Resolved, not stored: a number added to Settings today should collect the texts it
+        // sent yesterday the moment the queue is refreshed.
+        const mechanicId = store.mechanicIdFor(m);
+        const key = mechanicId || m.from_phone;
         if (!byKey.has(key)) {
-          const p = state.profiles.find((x) => x.id === m.mechanic_id);
+          const p = state.profiles.find((x) => x.id === mechanicId);
           byKey.set(key, {
             key,
             name: p ? p.businessName : 'Unknown number',
@@ -77,7 +80,7 @@ export default {
     const selectedKey = computed(() => {
       if (!state.selectedMessages.length) return null;
       const first = state.inbox.find((m) => state.selectedMessages.includes(m.id));
-      return first ? (first.mechanic_id || first.from_phone) : null;
+      return first ? (store.mechanicIdFor(first) || first.from_phone) : null;
     });
 
     /**

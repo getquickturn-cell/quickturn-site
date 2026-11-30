@@ -307,6 +307,15 @@ const setMessages = (ids, patch) => rest(`inbound_messages?id=in.(${ids.join(','
 export const ignoreMessages = (ids) => setMessages(ids, { status: 'ignored' });
 export const useMessages = (ids, invoiceId) => setMessages(ids, { status: 'used', invoice_id: invoiceId });
 
+/**
+ * Attach texts to a mechanic after the fact.
+ *
+ * `sms-inbound` resolves the sender when the text arrives, so a number added to a profile later
+ * leaves every earlier text from it orphaned. This corrects the rows rather than papering over
+ * them in the view, so the inbound function and the app agree from then on.
+ */
+export const setMessageMechanic = (ids, mechanicId) => setMessages(ids, { mechanic_id: mechanicId });
+
 /** Back to the queue. Clears any invoice link, since an archived message never had a real one. */
 export const unarchiveMessages = (ids) => setMessages(ids, { status: 'new', invoice_id: null });
 

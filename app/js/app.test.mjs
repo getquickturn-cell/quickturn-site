@@ -549,13 +549,14 @@ test('drafting refuses a number that is not set up as a mechanic', async () => {
   // This is the case that was completely silent: a mechanic_id with no matching local profile
   // missed both branches of the old condition, so it drafted at the wrong mechanic's rates.
   const first = withInbox([
-    { id: 1, mechanic_id: 'not-a-local-profile', from_phone: '+13035551234', body: 'starter', media: [] },
+    // The number must be one no profile claims, or it now resolves by phone instead.
+    { id: 1, mechanic_id: 'not-a-local-profile', from_phone: '+18325550000', body: 'starter', media: [] },
   ]);
 
   await store.draftFromSelected();
 
   assert.match(store.state.queueError, /isn’t set up as a mechanic/);
-  assert.match(store.state.queueError, /\+13035551234/, 'names the number so it can be added');
+  assert.match(store.state.queueError, /\+18325550000/, 'names the number so it can be added');
   assert.equal(store.state.currentId, first.id);
   assert.deepEqual(store.state.draftMessageIds, []);
 });
@@ -805,6 +806,45 @@ test('a pending autosave cannot write one job into another invoice', async () =>
     'the invoice left behind keeps what it had');
   assert.equal(store.state.invoices.length, 1, 'and the abandoned edit created nothing');
   assert.equal(p.id, store.state.currentId);
+});
+
+test('a number added to a profile adopts the texts it already sent', () => {
+  // sms-inbound resolves the sender when a text arrives, so every text from a number added to
+  // Settings later stayed orphaned -- shown as "Unknown number", and refused by drafting, which
+  // requires a real mechanic on the message.
+  const p = fresh();
+  p.textFrom = '(832) 609-2284';
+  store.state.inbox = [
+    { id: 1, status: 'new', mechanic_id: null, from_phone: '+18326092284', body: 'turbo actuator' },
+  ];
+
+  assert.equal(store.mechanicIdFor(store.state.inbox[0]), p.id,
+    'resolved by the number, not by what was known when it arrived');
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1]);
+
+  store.state.queueFilter = p.id;
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1],
+    'and it filters under that mechanic too');
+});
+
+test('a text from a number nobody claims stays unattributed', () => {
+  const p = fresh();
+  p.textFrom = '(832) 609-2284';
+  const stray = { id: 9, status: 'new', mechanic_id: null, from_phone: '+15559998888', body: 'who?' };
+  store.state.inbox = [stray];
+
+  assert.equal(store.mechanicIdFor(stray), null);
+  store.state.queueFilter = p.id;
+  assert.deepEqual(store.waitingMessages(), [], 'only "All mechanics" shows an unknown number');
+});
+
+test('a stored link to a mechanic who no longer exists falls back to the number', () => {
+  const p = fresh();
+  p.textFrom = '(832) 609-2284';
+  const m = { id: 2, status: 'new', mechanic_id: 'deleted-long-ago', from_phone: '+18326092284', body: 'x' };
+  store.state.inbox = [m];
+
+  assert.equal(store.mechanicIdFor(m), p.id);
 });
 
 test('an offline store never calls the cloud', async () => {

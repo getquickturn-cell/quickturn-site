@@ -12,8 +12,18 @@
 
 import { calc, money, num } from './core.js';
 
-const W = 1000;              // Readable on a phone at full width, small enough to stay well
-const PAD = 56;              // under the Edge Function's 1.4MB base64 ceiling.
+/*
+ * Sized so the text is legible when a phone shows the whole image at once.
+ *
+ * That is a ratio, not a font size: a texting app fits the image to the screen, so what
+ * matters is text height against image width. At 1000px wide with 16px type the body landed
+ * around 6pt on a 390pt screen -- present, unreadable without pinching. 880px with 24px type
+ * is roughly 11pt, which reads. A narrower, taller image suits a phone better than a wide one,
+ * and this stays far under the Edge Function's 1.4MB base64 ceiling.
+ */
+const W = 880;
+const PAD = 40;
+const CONTENT = W - PAD * 2;
 const INK = '#111827';
 const MUTED = '#6b7280';
 const LINE = '#d1d5db';
@@ -123,37 +133,37 @@ function layout(ctx, p, invoice, totals, paint) {
   // --- Header: business on the left, invoice identity on the right --------------------
   const headerTop = y;
   y += 34;
-  text(p.businessName || 'Mobile diesel service', PAD, 34, 700, ACCENT);
+  text(p.businessName || 'Mobile diesel service', PAD, 40, 700, ACCENT);
   y += 26;
   for (const line of [p.ownerName, p.phone, p.email, p.address].filter(Boolean)) {
-    text(line, PAD, 15, 400, MUTED);
-    y += 21;
+    text(line, PAD, 22, 400, MUTED);
+    y += 30;
   }
   const leftBottom = y;
 
   // The right column starts level with the business name and is laid out independently.
   y = headerTop + 30;
-  text('INVOICE', right, 22, 700, MUTED, 'right');
+  text('INVOICE', right, 24, 700, MUTED, 'right');
   y += 34;
-  text('#' + invoice.number, right, 30, 700, ACCENT, 'right');
+  text('#' + invoice.number, right, 40, 700, ACCENT, 'right');
   y += 26;
-  text(usDate(job.date), right, 15, 400, MUTED, 'right');
-  y += 21;
-  text(p.terms || 'Due on receipt', right, 15, 400, MUTED, 'right');
-  y += 21;
-  if (job.po) { text('PO ' + job.po, right, 15, 400, MUTED, 'right'); y += 21; }
+  text(usDate(job.date), right, 22, 400, MUTED, 'right');
+  y += 30;
+  text(p.terms || 'Due on receipt', right, 22, 400, MUTED, 'right');
+  y += 30;
+  if (job.po) { text('PO ' + job.po, right, 22, 400, MUTED, 'right'); y += 30; }
 
   y = Math.max(leftBottom, y) + 16;
   rule(ACCENT);
   y += 34;
 
   // --- Bill to -----------------------------------------------------------------------
-  text('BILL TO', PAD, 12, 700, MUTED);
-  y += 24;
-  text(job.billTo || '—', PAD, 19, 700, INK);
-  y += 24;
+  text('BILL TO', PAD, 18, 700, MUTED);
+  y += 32;
+  text(job.billTo || '—', PAD, 28, 700, INK);
+  y += 34;
   for (const line of [job.billContact, job.billAddress].filter(Boolean)) {
-    block(line, PAD, 15, 400, MUTED, colWidth * 0.55, 21);
+    block(line, PAD, 22, 400, MUTED, colWidth * 0.6, 30);
   }
 
   // --- Vehicle ----------------------------------------------------------------------
@@ -165,51 +175,52 @@ function layout(ctx, p, invoice, totals, paint) {
   ].filter(Boolean).join('  ·  ');
   if (vehicle) {
     y += 10;
-    block(vehicle, PAD, 15, 400, INK, colWidth, 21);
+    block(vehicle, PAD, 22, 400, INK, colWidth, 30);
   }
 
   // --- Work performed ----------------------------------------------------------------
   if (String(job.work || '').trim()) {
     y += 20;
-    text('WORK PERFORMED', PAD, 12, 700, MUTED);
-    y += 24;
-    block(job.work, PAD, 16, 400, INK, colWidth, 24);
+    text('WORK PERFORMED', PAD, 18, 700, MUTED);
+    y += 32;
+    block(job.work, PAD, 24, 400, INK, colWidth, 34);
   }
 
   // --- Line items --------------------------------------------------------------------
   y += 28;
-  const xQty = PAD + 470;
-  const xRate = PAD + 640;
+  // Fractions of the content width, so changing W cannot leave a column off the page.
+  const xQty = PAD + Math.round(CONTENT * 0.56);
+  const xRate = PAD + Math.round(CONTENT * 0.78);
   const xAmount = right;
 
-  text('DESCRIPTION', PAD, 12, 700, MUTED);
-  text('QTY', xQty, 12, 700, MUTED, 'right');
-  text('RATE', xRate, 12, 700, MUTED, 'right');
-  text('AMOUNT', xAmount, 12, 700, MUTED, 'right');
+  text('DESCRIPTION', PAD, 18, 700, MUTED);
+  text('QTY', xQty, 18, 700, MUTED, 'right');
+  text('RATE', xRate, 18, 700, MUTED, 'right');
+  text('AMOUNT', xAmount, 18, 700, MUTED, 'right');
   y += 14;
   rule();
   y += 26;
 
   for (const l of totals.lines) {
-    const descWidth = xQty - PAD - 90;
-    ctx.font = font(16, 400);
+    const descWidth = xQty - PAD - 70;
+    ctx.font = font(24, 400);
     const lines = wrap(ctx, l.desc, descWidth);
 
     // The numeric columns sit on the first line of a wrapped description.
-    text(lines[0], PAD, 16, 400, INK);
+    text(lines[0], PAD, 24, 400, INK);
     const qty = l.unit ? `${l.qty} ${l.unit}` : String(l.qty);
-    text(qty, xQty, 16, 400, MUTED, 'right');
-    text(l.rate ? money(l.rate) : '', xRate, 16, 400, MUTED, 'right');
-    text(money(l.amount) + (l.taxable ? ' *' : ''), xAmount, 16, 500, INK, 'right');
-    y += 24;
+    text(qty, xQty, 24, 400, MUTED, 'right');
+    text(l.rate ? money(l.rate) : '', xRate, 24, 400, MUTED, 'right');
+    text(money(l.amount) + (l.taxable ? ' *' : ''), xAmount, 24, 500, INK, 'right');
+    y += 34;
 
-    for (const extra of lines.slice(1)) { text(extra, PAD, 16, 400, INK); y += 24; }
+    for (const extra of lines.slice(1)) { text(extra, PAD, 24, 400, INK); y += 34; }
     y += 6;
   }
 
   if (!totals.lines.length) {
-    text('No charges on this invoice yet.', PAD, 16, 400, MUTED);
-    y += 30;
+    text('No charges on this invoice yet.', PAD, 24, 400, MUTED);
+    y += 40;
   }
 
   // --- Totals ------------------------------------------------------------------------
@@ -222,34 +233,34 @@ function layout(ctx, p, invoice, totals, paint) {
     text(value, xAmount, size, weight, color, 'right');
   };
 
-  totalRow('Subtotal', money(totals.subtotal), 16, 400, MUTED);
-  y += 26;
+  totalRow('Subtotal', money(totals.subtotal), 24, 400, MUTED);
+  y += 34;
   if (totals.tax) {
-    totalRow(`Sales tax (${num(p.partsTax)}% on parts)`, money(totals.tax), 16, 400, MUTED);
-    y += 26;
+    totalRow(`Sales tax (${num(p.partsTax)}% on parts)`, money(totals.tax), 24, 400, MUTED);
+    y += 34;
   }
   y += 6;
-  totalRow('TOTAL DUE', money(totals.total), 24, 700, ACCENT);
+  totalRow('TOTAL DUE', money(totals.total), 34, 700, ACCENT);
   y += 20;
   rule(ACCENT);
   y += 34;
 
   if (totals.lines.some((l) => l.taxable)) {
-    text('* taxable', PAD, 13, 400, MUTED);
-    y += 24;
+    text('* taxable', PAD, 20, 400, MUTED);
+    y += 30;
   }
 
   // --- Payment and notes --------------------------------------------------------------
   if (String(p.payInstructions || '').trim()) {
-    text('PAYMENT', PAD, 12, 700, MUTED);
-    y += 22;
-    block(p.payInstructions, PAD, 15, 400, INK, colWidth, 22);
+    text('PAYMENT', PAD, 18, 700, MUTED);
+    y += 30;
+    block(p.payInstructions, PAD, 22, 400, INK, colWidth, 31);
     y += 10;
   }
   if (String(job.note || '').trim()) {
-    text('NOTES', PAD, 12, 700, MUTED);
-    y += 22;
-    block(job.note, PAD, 15, 400, MUTED, colWidth, 22);
+    text('NOTES', PAD, 18, 700, MUTED);
+    y += 30;
+    block(job.note, PAD, 22, 400, MUTED, colWidth, 31);
   }
 
   return Math.ceil(y + PAD);
