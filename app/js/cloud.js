@@ -314,16 +314,39 @@ export const unarchiveMessages = (ids) => setMessages(ids, { status: 'new', invo
 // Edge Functions
 // ---------------------------------------------------------------------------
 
+/**
+ * How long to wait before giving up on the function.
+ *
+ * Drafting is the slow one: it downloads photos from Twilio, transcribes voice memos, and gives
+ * Claude room to think, with up to three attempts. Three minutes is generous for that and still
+ * finite — which matters now that the whole screen is blocked while it runs. Without a limit a
+ * stalled request would lock the app until someone reloaded.
+ */
+const CALL_TIMEOUT_MS = 180_000;
+
 async function callFunction(payload) {
   const token = await validToken();
   if (!token) throw new Error('signed out');
-  const r = await fetch(BASE + '/functions/v1/draft-invoice', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + token, apikey: ANON, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await r.json().catch(() => ({}));
-  return { ok: r.ok, data };
+
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), CALL_TIMEOUT_MS);
+  try {
+    const r = await fetch(BASE + '/functions/v1/draft-invoice', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, apikey: ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: stop.signal,
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, data };
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      return { ok: false, data: { error: 'That took too long and was stopped. Try again, or with fewer photos.' } };
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Ask Claude for structured invoice data from notes, photos and/or texts already in the Inbox. */

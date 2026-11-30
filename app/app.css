@@ -664,6 +664,34 @@ input.code {
   font-weight: 700;
 }
 
+/* ---------- Working ---------- */
+
+/* Covers everything, header and selection bar included, so no click lands anywhere while a
+   draft or a send is in flight. Above the toast too: nothing outranks it. */
+.working {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(15 23 42 / 0.45);
+}
+
+.working-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 420px;
+  padding: 18px 22px;
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: 0 12px 40px rgb(15 23 42 / 0.3);
+}
+.working-box p { margin: 0; font-weight: 600; }
+
+.spinner.big { width: 24px; height: 24px; border-width: 3px; flex: none; }
+
 /* ---------- Toast ---------- */
 
 .toast {

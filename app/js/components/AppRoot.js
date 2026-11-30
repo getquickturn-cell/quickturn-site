@@ -41,6 +41,20 @@ export default {
     /** Archived mechanics stay out of the picker; Settings is where they come back from. */
     const pickable = computed(() => store.activeProfiles());
 
+    /**
+     * What the app is in the middle of, if anything.
+     *
+     * Drafting and sending both take seconds and both act on the state underneath them, so
+     * nothing else may happen while they run. Disabling the one button that started it was not
+     * enough: you could still switch mechanic, archive the very texts being drafted, or start a
+     * second draft from another tab, and the result would land on whatever was loaded by then.
+     */
+    const busyLabel = computed(() => {
+      if (state.busy === 'draft') return 'QuickTurn AI is reading the texts and drafting the invoice…';
+      if (state.busy === 'send') return 'Texting the invoice…';
+      return '';
+    });
+
     const view = computed(() => {
       if (signedOut.value) return 'SignIn';
       if (state.view === 'settings') return 'SettingsView';
@@ -48,7 +62,7 @@ export default {
     });
 
     return {
-      state, view, signedOut, pickable, addValue: ADD_MECHANIC,
+      state, view, signedOut, pickable, busyLabel, addValue: ADD_MECHANIC,
       // Switching mechanic is one of the most frequent actions during the pilot — the team checks
       // invoices across five of them — so it belongs in the header, not buried in Settings.
       // Adding one rides along in the same menu: it is the same question, "which mechanic".
@@ -107,6 +121,14 @@ export default {
     <main class="page" :class="{ 'page-center': signedOut }">
       <component :is="view" />
     </main>
+
+    <!-- Blocks the whole app, header included, until the work finishes. -->
+    <div v-if="busyLabel" class="working" role="alert" aria-busy="true">
+      <div class="working-box">
+        <span class="spinner big" aria-hidden="true"></span>
+        <p>{{ busyLabel }}</p>
+      </div>
+    </div>
 
     <div class="toast" :class="{ on: state.toast }">{{ state.toast }}</div>
   `,
