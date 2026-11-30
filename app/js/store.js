@@ -486,8 +486,25 @@ export function saveInvoice() {
   }
 
   persist();
-  guard('invoice', () => cloud.saveInvoice(inv, p));
-  linkUsedMessages(inv.id);
+
+  // The texts this invoice was drafted from, attached to it now that it has an id.
+  const linkIds = state.draftMessageIds.slice();
+  state.draftMessageIds = [];
+
+  // Move them locally first, so the queue updates without waiting for the round trip.
+  for (const m of state.inbox) {
+    if (linkIds.includes(m.id)) { m.status = 'used'; m.invoice_id = inv.id; }
+  }
+
+  guard('invoice', async () => {
+    await cloud.saveInvoice(inv, p);
+    // Only after the invoice row exists. `inbound_messages.invoice_id` is a foreign key to
+    // `invoices(id)`, so attaching the texts first is rejected outright -- and the two calls
+    // used to be fired together, with the faster one winning. That is why the texts stayed on
+    // the waiting board and never showed under the invoice they made.
+    if (linkIds.length) await cloud.useMessages(linkIds, inv.id);
+  }).then(refreshInbox);
+
   return inv;
 }
 
@@ -568,14 +585,6 @@ export function deleteInvoice(id) {
   toast(freed.length
     ? `Invoice deleted — ${freed.length} text${freed.length > 1 ? 's' : ''} back in the queue`
     : 'Invoice deleted');
-}
-
-/** Mark the Inbox texts that produced this invoice as used, so they leave the queue. */
-function linkUsedMessages(invoiceId) {
-  if (!state.draftMessageIds.length) return;
-  const ids = state.draftMessageIds.slice();
-  state.draftMessageIds = [];
-  guard('link', () => cloud.useMessages(ids, invoiceId)).then(refreshInbox);
 }
 
 // ---------------------------------------------------------------------------

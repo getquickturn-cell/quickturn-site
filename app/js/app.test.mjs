@@ -849,6 +849,49 @@ test('a stored link to a mechanic who no longer exists falls back to the number'
   assert.equal(store.mechanicIdFor(m), p.id);
 });
 
+test('saving an invoice takes its texts off the waiting board', () => {
+  // The texts that produced an invoice belong to it, not to the queue. They used to stay on the
+  // board: the invoice upsert and the message patch were fired together, and
+  // inbound_messages.invoice_id is a foreign key to invoices(id), so whenever the patch won the
+  // race it was rejected and the texts never moved.
+  const p = fresh();
+  store.state.inbox = [
+    { id: 1, status: 'new', mechanic_id: p.id, from_phone: '+13035551234', body: 'starter' },
+    { id: 2, status: 'new', mechanic_id: p.id, from_phone: '+13035551234', body: 'and the PO' },
+    { id: 3, status: 'new', mechanic_id: p.id, from_phone: '+13035551234', body: 'a different job' },
+  ];
+  store.state.draftMessageIds = [1, 2];
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+
+  const inv = store.saveInvoice();
+
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [3],
+    'only the text that made no invoice is still waiting');
+  assert.deepEqual(store.messagesFor(inv.id).map((m) => m.id), [1, 2],
+    'and the invoice shows the texts behind it');
+  assert.deepEqual(store.state.draftMessageIds, [], 'they are not linked twice');
+});
+
+test('saving again does not re-link texts to a second invoice', () => {
+  const p = fresh();
+  store.state.inbox = [
+    { id: 1, status: 'new', mechanic_id: p.id, from_phone: '+13035551234', body: 'starter' },
+  ];
+  store.state.draftMessageIds = [1];
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 2;
+
+  const first = store.saveInvoice();
+  store.state.draft.laborHours = 3;
+  const again = store.saveInvoice();
+
+  assert.equal(again.id, first.id);
+  assert.deepEqual(store.messagesFor(first.id).map((m) => m.id), [1]);
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.
