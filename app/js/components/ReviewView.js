@@ -248,19 +248,10 @@ export default {
         <InvoicePaper />
       </div>
 
-      <!-- Total and send -->
-      <div class="card total-card">
-        <table class="totals">
-          <tbody>
-            <tr><td>Subtotal</td><td>{{ money(totals.subtotal) }}</td></tr>
-            <tr v-if="totals.tax">
-              <td>Sales tax ({{ num(profile.partsTax) }}% on parts)</td>
-              <td>{{ money(totals.tax) }}</td>
-            </tr>
-            <tr class="grand"><td>Total due</td><td>{{ money(totals.total) }}</td></tr>
-          </tbody>
-        </table>
-
+      <!-- Sending, directly under the document it sends. No totals here: they are on the
+           invoice a few inches above, and printing the same numbers twice invites them to
+           disagree. Not sticky either — it is the end of the page, so it can just be there. -->
+      <div class="card">
         <div class="actions">
           <button class="btn primary big"
                   :disabled="missing.length > 0 || state.busy === 'send'"

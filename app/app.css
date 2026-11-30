@@ -260,7 +260,6 @@ body {
    button gets clicked past. This was scoped to the delete card until that became Archive and
    the rule quietly stopped applying — so it is stated once, for any note followed by a button. */
 .note + .btn { margin-top: 14px; }
-.card.total-card { position: sticky; bottom: 0; box-shadow: 0 -6px 20px rgb(15 23 42 / 0.07); }
 
 .sub {
   margin-top: 12px;
@@ -662,17 +661,6 @@ input.code {
 .list .num { color: var(--muted); font-variant-numeric: tabular-nums; width: 1%; white-space: nowrap; }
 .list .who { font-weight: 600; }
 .list .amt { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-
-.totals { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.totals td { padding: 5px 0; color: var(--muted); }
-.totals td:last-child { text-align: right; color: var(--ink); }
-.totals .grand td {
-  padding-top: 12px;
-  border-top: 2px solid var(--accent);
-  color: var(--ink);
-  font-size: 21px;
-  font-weight: 700;
-}
 
 /* ---------- Working ---------- */
 
