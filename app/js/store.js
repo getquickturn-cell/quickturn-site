@@ -242,7 +242,11 @@ export const invoicesInView = () =>
   state.invoices
     .filter((i) => state.queueFilter === 'all' || i.profileId === state.queueFilter)
     .slice()
-    .sort((a, b) => num(b.number) - num(a.number));
+    // Drafts first: they are work still owed. A sent invoice is history, and burying today's
+    // unfinished one under last week's finished ones is the wrong way round.
+    .sort((a, b) => sentRank(a) - sentRank(b) || num(b.number) - num(a.number));
+
+const sentRank = (inv) => (inv.status === 'Sent' ? 1 : 0);
 
 // ---------------------------------------------------------------------------
 // Cloud plumbing

@@ -368,8 +368,10 @@ test('the queue filter decides which invoices are listed, newest first', () => {
   );
 
   // Showing every mechanic at once is only safe because an invoice carries its own mechanic.
+  // Drafts lead, since they are the ones still owed work; sent ones follow as history.
   store.state.queueFilter = 'all';
-  assert.deepEqual(store.invoicesInView().map((i) => i.number), [9999, 1003, 1001]);
+  assert.deepEqual(store.invoicesInView().map((i) => i.number), [1003, 9999, 1001]);
+  assert.deepEqual(store.invoicesInView().map((i) => i.status), ['Draft', 'Sent', 'Sent']);
 
   store.state.queueFilter = p.id;
   assert.deepEqual(store.invoicesInView().map((i) => i.number), [1003, 1001]);
