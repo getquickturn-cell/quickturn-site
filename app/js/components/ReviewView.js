@@ -73,7 +73,7 @@ export default {
       state, notes, showTruck, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
       money, num, onPhotos, deletable, discard,
       draftWithAI: () => store.draftWithAI(notes.value),
-      persist: store.persist,
+      touchDraft: store.touchDraft,
       addPart: store.addPart,
       removePart: store.removePart,
       addExtra: store.addExtra,
@@ -91,7 +91,10 @@ export default {
     <div class="stack">
       <div class="card">
         <div class="card-head">
-          <h2>Invoice #{{ invoiceNumber }}</h2>
+          <h2>
+            Invoice #{{ invoiceNumber }}
+            <span class="scope">{{ state.editingId ? 'saved as a draft' : 'saves as you type' }}</span>
+          </h2>
           <button class="btn link" @click="back">← Jobs</button>
         </div>
 
@@ -143,19 +146,19 @@ export default {
 
         <label>Bill to
           <input v-model="state.draft.billTo" :class="{ gap: needs('who to bill') }"
-                 @input="persist" placeholder="Mountain Freight LLC">
+                 @input="touchDraft" placeholder="Mountain Freight LLC">
         </label>
 
         <div class="grid-2">
           <label>Date
             <input v-model="state.draft.date" type="date" :class="{ gap: needs('job date') }"
-                   @input="persist">
+                   @input="touchDraft">
           </label>
           <label>PO number
             <input v-model="state.draft.po" :disabled="state.draft.noPo"
-                   :class="{ gap: needs('a PO number, or the no-PO box ticked') }" @input="persist">
+                   :class="{ gap: needs('a PO number, or the no-PO box ticked') }" @input="touchDraft">
             <label class="check sub-check">
-              <input type="checkbox" v-model="state.draft.noPo" @change="persist">
+              <input type="checkbox" v-model="state.draft.noPo" @change="touchDraft">
               This job has no PO
             </label>
           </label>
@@ -163,7 +166,7 @@ export default {
 
         <label>What was done
           <textarea v-model="state.draft.work" rows="3" :class="{ gap: needs('what was done') }"
-                    @input="persist"
+                    @input="touchDraft"
                     placeholder="Replaced starter, tested charging system."></textarea>
         </label>
 
@@ -173,15 +176,15 @@ export default {
 
         <div v-if="showTruck" class="sub">
           <div class="grid-2">
-            <label>Unit <input v-model="state.draft.unit" @input="persist"></label>
-            <label>Vehicle <input v-model="state.draft.vehicle" @input="persist"></label>
-            <label>VIN <input v-model="state.draft.vin" @input="persist"></label>
-            <label>Mileage <input v-model="state.draft.mileage" inputmode="numeric" @input="persist"></label>
-            <label>Contact <input v-model="state.draft.billContact" @input="persist"></label>
-            <label>Address <input v-model="state.draft.billAddress" @input="persist"></label>
+            <label>Unit <input v-model="state.draft.unit" @input="touchDraft"></label>
+            <label>Vehicle <input v-model="state.draft.vehicle" @input="touchDraft"></label>
+            <label>VIN <input v-model="state.draft.vin" @input="touchDraft"></label>
+            <label>Mileage <input v-model="state.draft.mileage" inputmode="numeric" @input="touchDraft"></label>
+            <label>Contact <input v-model="state.draft.billContact" @input="touchDraft"></label>
+            <label>Address <input v-model="state.draft.billAddress" @input="touchDraft"></label>
           </div>
           <label>Notes for the customer <span class="opt">optional</span>
-            <textarea v-model="state.draft.note" rows="2" @input="persist"
+            <textarea v-model="state.draft.note" rows="2" @input="touchDraft"
                       placeholder="Recommend replacing the belt within 5,000 miles."></textarea>
           </label>
         </div>
@@ -194,7 +197,7 @@ export default {
         <div class="charge">
           <label class="charge-input">Labor hours
             <input v-model="state.draft.laborHours" inputmode="decimal"
-                   :class="{ gap: needs('labor hours or a flat charge') }" @input="persist">
+                   :class="{ gap: needs('labor hours or a flat charge') }" @input="touchDraft">
           </label>
           <span class="charge-math">
             × {{ money(profile.laborRate) }}/hr
@@ -204,7 +207,7 @@ export default {
 
         <div class="charge">
           <label class="charge-input">Drive hours
-            <input v-model="state.draft.driveHours" inputmode="decimal" @input="persist">
+            <input v-model="state.draft.driveHours" inputmode="decimal" @input="touchDraft">
           </label>
           <span class="charge-math">
             × {{ money(profile.driveRate) }}/hr
@@ -213,12 +216,12 @@ export default {
         </div>
 
         <label class="check">
-          <input type="checkbox" v-model="state.draft.roadCall" @change="persist">
+          <input type="checkbox" v-model="state.draft.roadCall" @change="touchDraft">
           Road call <span class="charge-math"><b>{{ money(profile.roadCallFee) }}</b></span>
         </label>
 
         <label v-if="num(profile.shopSupplies)" class="check">
-          <input type="checkbox" v-model="state.draft.includeSupplies" @change="persist">
+          <input type="checkbox" v-model="state.draft.includeSupplies" @change="touchDraft">
           Shop supplies <span class="charge-math"><b>{{ money(profile.shopSupplies) }}</b></span>
         </label>
       </div>
@@ -237,10 +240,10 @@ export default {
         </div>
 
         <div v-for="(part, i) in state.draft.parts" :key="i" class="part">
-          <input v-model="part.desc" class="part-desc" placeholder="Starter, remanufactured" @input="persist">
-          <input v-model="part.qty" class="part-qty" inputmode="decimal" placeholder="1" @input="persist">
+          <input v-model="part.desc" class="part-desc" placeholder="Starter, remanufactured" @input="touchDraft">
+          <input v-model="part.qty" class="part-qty" inputmode="decimal" placeholder="1" @input="touchDraft">
           <input v-model="part.cost" class="part-cost" inputmode="decimal" placeholder="cost"
-                 :class="{ gap: part.desc && !num(part.cost) }" @input="persist">
+                 :class="{ gap: part.desc && !num(part.cost) }" @input="touchDraft">
           <span class="part-amt">{{ money(partAmount(part)) }}</span>
           <button class="btn x" @click="removePart(i)">×</button>
         </div>
@@ -252,8 +255,8 @@ export default {
       <div class="card">
         <h2>Other charges</h2>
         <div v-for="(extra, i) in state.draft.extras" :key="i" class="part">
-          <input v-model="extra.desc" class="part-desc" placeholder="Shop rag disposal" @input="persist">
-          <input v-model="extra.amount" class="part-cost" inputmode="decimal" placeholder="amount" @input="persist">
+          <input v-model="extra.desc" class="part-desc" placeholder="Shop rag disposal" @input="touchDraft">
+          <input v-model="extra.amount" class="part-cost" inputmode="decimal" placeholder="amount" @input="touchDraft">
           <span class="part-amt">{{ money(num(extra.amount)) }}</span>
           <button class="btn x" @click="removeExtra(i)">×</button>
         </div>

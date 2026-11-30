@@ -372,6 +372,7 @@ export function signOut() {
 
 /** Start a blank invoice. Clears the AI context so the next draft does not reuse old texts. */
 export function startNew() {
+  cancelDraftSave();
   state.draft = blankJob(today());
   state.draftProfileId = state.currentId;
   state.editingId = null;
@@ -400,6 +401,7 @@ export function startNewFor(mechanicId) {
 export function openInvoice(id) {
   const inv = state.invoices.find((i) => i.id === id);
   if (!inv) return;
+  cancelDraftSave();
   state.editingId = id;
   state.draft = { ...blankJob(), ...inv.job };
   // The invoice carries its own mechanic. Opening one must not reprice it at whoever happens
@@ -445,6 +447,30 @@ export function saveInvoice() {
 }
 
 /**
+ * Save the open invoice shortly after the last keystroke.
+ *
+ * Long enough not to send a request per character, short enough that closing the laptop loses
+ * nothing worth missing. Cancelled whenever the draft changes identity: a timer left running
+ * across a switch would write the new job's content into the invoice you just left.
+ */
+const DRAFT_SAVE_MS = 1200;
+let draftSaveTimer = null;
+
+export function cancelDraftSave() {
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = null;
+}
+
+/** Called on every edit to the invoice: keep it locally now, save it properly in a moment. */
+export function touchDraft() {
+  persist();
+  cancelDraftSave();
+  // Nothing on the invoice yet is not worth a row in the list.
+  if (!draftHasContent()) return;
+  draftSaveTimer = setTimeout(() => { draftSaveTimer = null; saveInvoice(); }, DRAFT_SAVE_MS);
+}
+
+/**
  * Leave the review screen, keeping whatever is on it.
  *
  * An unsaved draft used to live only in `state.draft`, so the next job drafted from the queue
@@ -452,6 +478,7 @@ export function saveInvoice() {
  * in the Invoices tab as a Draft, where it can be found and finished.
  */
 export function leaveReview() {
+  cancelDraftSave();
   if (state.view === 'review' && draftHasContent()) {
     const isNew = !state.editingId;
     const inv = saveInvoice();
@@ -691,6 +718,7 @@ export async function draftFromSelected() {
 
   // A job started from the queue is always a new job, never merged into whatever was left on
   // screen — applyDraft only fills blanks, so leftovers from a previous job would survive.
+  cancelDraftSave();
   state.currentId = mechanicId;
   state.draftProfileId = mechanicId;
   state.draft = blankJob(today());

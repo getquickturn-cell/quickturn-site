@@ -765,6 +765,48 @@ test('leaving review keeps edits to an invoice already saved', () => {
   assert.equal(store.state.invoices[0].job.laborHours, 5, 'the correction survived');
 });
 
+test('autosave writes the invoice shortly after an edit', async () => {
+  fresh();
+  store.state.view = 'review';
+  store.state.draft.billTo = 'Mountain Freight';
+  store.touchDraft();
+
+  assert.equal(store.state.invoices.length, 0, 'not on the keystroke itself');
+  await new Promise((done) => setTimeout(done, 1400));
+  assert.equal(store.state.invoices.length, 1, 'and then it is kept');
+  assert.equal(store.state.invoices[0].job.billTo, 'Mountain Freight');
+});
+
+test('autosave does not create a row for an empty invoice', async () => {
+  fresh();
+  store.startNew();
+  store.touchDraft();
+  await new Promise((done) => setTimeout(done, 1400));
+  assert.equal(store.state.invoices.length, 0);
+});
+
+test('a pending autosave cannot write one job into another invoice', async () => {
+  // The hazard the cancel exists for: edit, then switch before the timer fires, and the new
+  // content would land in the invoice you just left.
+  const p = fresh();
+  store.state.view = 'review';
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Starter';
+  store.state.draft.laborHours = 2;
+  const first = store.saveInvoice();
+
+  store.state.draft.billTo = 'Half-typed corrections';
+  store.touchDraft();
+  store.startNew();                       // switches away inside the debounce window
+  store.state.draft.billTo = 'A different job';
+  await new Promise((done) => setTimeout(done, 1400));
+
+  assert.equal(store.state.invoices.find((i) => i.id === first.id).job.billTo, 'Mountain Freight',
+    'the invoice left behind keeps what it had');
+  assert.equal(store.state.invoices.length, 1, 'and the abandoned edit created nothing');
+  assert.equal(p.id, store.state.currentId);
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.
