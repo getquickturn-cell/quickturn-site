@@ -175,7 +175,7 @@ export default {
           </nav>
 
           <div class="head-tools">
-            <label class="who">
+            <label class="mech-select">
               <span class="sr-only">Show which mechanic</span>
               <select :value="state.queueFilter" @change="setFilter">
                 <option value="all">All mechanics</option>
@@ -261,10 +261,12 @@ export default {
                 <tr @click="openInvoice(inv.id)">
                   <td class="num">#{{ inv.number }}</td>
                   <td class="who">
-                    {{ inv.job.billTo || '—' }}
-                    <span v-if="state.queueFilter === 'all'" class="scope">
-                      {{ profileName(inv.profileId) }}
-                    </span>
+                    <div class="who-line">
+                      <span>{{ inv.job.billTo || '—' }}</span>
+                      <span v-if="state.queueFilter === 'all'" class="scope">
+                        {{ profileName(inv.profileId) }}
+                      </span>
+                    </div>
                   </td>
                   <td><span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span></td>
                   <td class="amt">{{ money(inv.total) }}</td>

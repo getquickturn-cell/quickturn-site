@@ -95,20 +95,22 @@ body {
 
 /* A native select, restyled rather than replaced: the OS picker is better on a phone than any
    menu built here, and it already handles keyboard, scroll and dismissal. */
-.who { position: relative; margin: 0; display: flex; }
+/* Named for what it is, not for the column it collided with. `.who` is also the invoice
+   table's customer cell, and this rule's display:flex was leaking onto it. */
+.mech-select { position: relative; margin: 0; display: flex; }
 
 .head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 /* On a card rather than the dark bar: same control, light ground. */
-.card .who select {
+.card .mech-select select {
   border-color: #d1d5db;
   background: #fff;
   color: var(--ink);
 }
-.card .who select:hover { background: #f9fafb; }
-.card .who::after { border-color: var(--muted); opacity: 1; }
+.card .mech-select select:hover { background: #f9fafb; }
+.card .mech-select::after { border-color: var(--muted); opacity: 1; }
 
-.who select {
+.mech-select select {
   appearance: none;
   -webkit-appearance: none;
   width: auto;
@@ -123,14 +125,14 @@ body {
   max-width: 190px;
   text-overflow: ellipsis;
 }
-.who select:hover { background: rgb(255 255 255 / 0.15); }
-.who select:focus { outline: 2px solid rgb(255 255 255 / 0.6); outline-offset: 1px; }
+.mech-select select:hover { background: rgb(255 255 255 / 0.15); }
+.mech-select select:focus { outline: 2px solid rgb(255 255 255 / 0.6); outline-offset: 1px; }
 
 /* The options themselves render in the OS dropdown, which is light, so they need dark text. */
-.who option { color: var(--ink); background: #fff; }
+.mech-select option { color: var(--ink); background: #fff; }
 
 /* The caret, drawn here because appearance:none removes the native one. */
-.who::after {
+.mech-select::after {
   content: "";
   position: absolute;
   right: 12px;
@@ -696,6 +698,11 @@ input.code { max-width: 300px; }
 .list td { padding: 12px 6px; }
 .list .num { color: var(--muted); font-variant-numeric: tabular-nums; width: 1%; white-space: nowrap; }
 .list .who { font-weight: 600; }
+
+/* Name and mechanic on one line, centred against each other rather than sitting on a shared
+   baseline at two different sizes. */
+.who-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.who-line .scope { margin-left: 0; }
 .list .amt { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* ---------- Working ---------- */

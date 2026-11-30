@@ -106,7 +106,7 @@ export default {
       <div class="card">
         <div class="card-head">
           <h2>Editing</h2>
-          <label class="who">
+          <label class="mech-select">
             <span class="sr-only">Which mechanic to edit</span>
             <select :value="state.currentId" @change="pickMechanic">
               <option v-for="m in mechanics" :key="m.id" :value="m.id">{{ m.businessName }}</option>
