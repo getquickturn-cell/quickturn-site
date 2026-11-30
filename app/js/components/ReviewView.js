@@ -15,8 +15,11 @@ import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { calc, money, num } from '../core.js';
 import { renderInvoicePng } from '../render-invoice.js';
+import InvoicePaper from './InvoicePaper.js';
 
 export default {
+  components: { InvoicePaper },
+
   setup() {
     const state = store.state;
     const notes = ref('');
@@ -223,7 +226,7 @@ export default {
       </div>
 
       <!-- Other charges -->
-      <div v-if="state.draft.extras.length" class="card">
+      <div class="card">
         <h2>Other charges</h2>
         <div v-for="(extra, i) in state.draft.extras" :key="i" class="part">
           <input v-model="extra.desc" class="part-desc" placeholder="Shop rag disposal" @input="persist">
@@ -231,8 +234,17 @@ export default {
           <span class="part-amt">{{ money(num(extra.amount)) }}</span>
           <button class="btn x" @click="removeExtra(i)">×</button>
         </div>
+        <button class="btn subtle" @click="addExtra">+ Add a charge</button>
       </div>
-      <button v-else class="btn subtle" @click="addExtra">+ Add another charge</button>
+
+      <!-- The document itself, so what gets checked is what the customer receives. -->
+      <div class="card preview-card">
+        <div class="preview-head">
+          <h2>What the customer sees</h2>
+          <button class="btn link" @click="print">Print / PDF</button>
+        </div>
+        <InvoicePaper />
+      </div>
 
       <!-- Total and send -->
       <div class="card total-card">
@@ -255,7 +267,6 @@ export default {
           </button>
           <button class="btn" @click="save">Save</button>
           <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
-          <button class="btn" @click="print">Print / PDF</button>
           <button v-if="deletable" class="btn warn-btn" @click="discard">Delete draft</button>
         </div>
 

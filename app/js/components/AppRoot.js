@@ -9,7 +9,6 @@
 import { computed } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 
-import InvoicePaper from './InvoicePaper.js';
 import JobsView from './JobsView.js';
 import ReviewView from './ReviewView.js';
 import SettingsView from './SettingsView.js';
@@ -19,7 +18,7 @@ import SignIn from './SignIn.js';
 const ADD_MECHANIC = '__add__';
 
 export default {
-  components: { InvoicePaper, JobsView, ReviewView, SettingsView, SignIn },
+  components: { JobsView, ReviewView, SettingsView, SignIn },
 
   setup() {
     const state = store.state;
@@ -105,8 +104,6 @@ export default {
     <main class="page" :class="{ 'page-center': signedOut }">
       <component :is="view" />
     </main>
-
-    <InvoicePaper />
 
     <div class="toast" :class="{ on: state.toast }">{{ state.toast }}</div>
   `,
