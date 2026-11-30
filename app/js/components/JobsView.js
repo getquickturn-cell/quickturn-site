@@ -259,23 +259,19 @@ export default {
           </p>
 
           <div v-for="inv in invoices" :key="inv.id" class="job-group">
-            <table class="list">
-              <tbody>
-                <tr @click="openInvoice(inv.id)">
-                  <td class="num">#{{ inv.number }}</td>
-                  <td class="who">
-                    <div class="who-line">
-                      <span>{{ inv.job.billTo || '—' }}</span>
-                      <span v-if="state.queueFilter === 'all'" class="scope">
-                        {{ profileName(inv.profileId) }}
-                      </span>
-                    </div>
-                  </td>
-                  <td><span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span></td>
-                  <td class="amt">{{ money(inv.total) }}</td>
-                </tr>
-              </tbody>
-            </table>
+            <div class="inv-row" @click="openInvoice(inv.id)">
+              <span class="inv-num">#{{ inv.number }}</span>
+              <span class="inv-who">
+                <span class="inv-name">{{ inv.job.billTo || '—' }}</span>
+                <span v-if="state.queueFilter === 'all'" class="scope">
+                  {{ profileName(inv.profileId) }}
+                </span>
+              </span>
+              <span class="inv-status">
+                <span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span>
+              </span>
+              <span class="inv-amt">{{ money(inv.total) }}</span>
+            </div>
 
             <button v-if="messagesFor(inv.id).length" class="btn link"
                     @click="toggleInvoiceTexts(inv.id)">

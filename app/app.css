@@ -316,7 +316,7 @@ body {
 
 /* An invoice's status is the thing you scan the list for, so it carries more weight than the
    small tags used for attachment counts elsewhere. */
-.list .tag { font-size: 14px; padding: 4px 12px; }
+.inv-row .tag { font-size: 14px; padding: 4px 12px; }
 .tag.ok { background: var(--ok-bg); color: var(--ok-ink); }
 
 /* ---------- Fields ---------- */
@@ -694,20 +694,58 @@ input.code { max-width: 300px; }
   .part-amt { flex: 1 1 auto; }
 }
 
-/* ---------- Tables ---------- */
+/* ---------- The invoice list ---------- */
 
-.list { width: 100%; border-collapse: collapse; }
-.list tr { cursor: pointer; border-top: 1px solid var(--line); }
-.list tr:hover { background: #f9fafb; }
-.list td { padding: 12px 6px; }
-.list .num { color: var(--muted); font-variant-numeric: tabular-nums; width: 1%; white-space: nowrap; }
-.list .who { font-weight: 600; }
+/* One invoice per row, with columns at fixed widths so they line up down the list.
+ *
+ * Each invoice used to be its own <table>, and a table sizes its columns to its own contents --
+ * so "Sent" landed somewhere different on every row depending on how long the customer's name
+ * was. Fixed widths are what make a column a column across rows. */
+.inv-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 8px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.inv-row:hover { background: #f9fafb; }
 
-/* Name and mechanic on one line, centred against each other rather than sitting on a shared
-   baseline at two different sizes. */
-.who-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.who-line .scope { margin-left: 0; }
-.list .amt { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inv-num {
+  flex: 0 0 64px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.inv-who {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.inv-name { font-weight: 600; }
+.inv-who .scope { margin-left: 0; }
+
+.inv-status { flex: 0 0 86px; display: flex; justify-content: center; }
+
+.inv-amt {
+  flex: 0 0 104px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* On a phone the fixed columns would leave the customer's name almost nothing, so each gives
+   back what it can and the name keeps the rest. */
+@media (max-width: 520px) {
+  .inv-row { gap: 8px; padding: 12px 2px; }
+  .inv-num { flex-basis: 52px; font-size: 14px; }
+  .inv-status { flex-basis: 72px; }
+  .inv-amt { flex-basis: 88px; }
+}
 
 /* ---------- Working ---------- */
 
