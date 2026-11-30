@@ -97,6 +97,17 @@ body {
    menu built here, and it already handles keyboard, scroll and dismissal. */
 .who { position: relative; margin: 0; display: flex; }
 
+.head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* On a card rather than the dark bar: same control, light ground. */
+.card .who select {
+  border-color: #d1d5db;
+  background: #fff;
+  color: var(--ink);
+}
+.card .who select:hover { background: #f9fafb; }
+.card .who::after { border-color: var(--muted); opacity: 1; }
+
 .who select {
   appearance: none;
   -webkit-appearance: none;

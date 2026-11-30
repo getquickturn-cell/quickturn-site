@@ -25,6 +25,18 @@ export default {
      */
     const tab = ref('mechanic');
 
+    /** Mechanics you can edit. The last entry adds one, as the header picker used to. */
+    const ADD = '__add__';
+    const mechanics = computed(() => store.activeProfiles());
+
+    function pickMechanic(event) {
+      const chosen = event.target.value;
+      // Snap back first, or the select sits showing "Add a mechanic" while a profile loads.
+      event.target.value = state.currentId;
+      if (chosen === ADD) store.addProfile();
+      else store.selectProfile(chosen);
+    }
+
     /**
      * The number `sms-inbound` matches an incoming text against, shown back in the exact form it
      * is stored in. A mechanic texting from a number that is not this one gets "we don't
@@ -70,6 +82,7 @@ export default {
 
     return {
       state, profile, smsMatch, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
+      mechanics, pickMechanic, addValue: ADD,
       restoreProfile: store.restoreProfile,
       touch: store.touchProfile,
       downloadBackup: store.downloadBackup,
@@ -90,6 +103,21 @@ export default {
       </nav>
 
       <template v-if="tab === 'mechanic'">
+      <div class="card">
+        <div class="card-head">
+          <h2>Editing</h2>
+          <label class="who">
+            <span class="sr-only">Which mechanic to edit</span>
+            <select :value="state.currentId" @change="pickMechanic">
+              <option v-for="m in mechanics" :key="m.id" :value="m.id">{{ m.businessName }}</option>
+              <option disabled>──────────</option>
+              <option :value="addValue">+ Add a mechanic</option>
+            </select>
+          </label>
+        </div>
+        <p class="note">Everything below applies to {{ profile.businessName }} only.</p>
+      </div>
+
       <div class="card">
         <h2>Business details</h2>
 

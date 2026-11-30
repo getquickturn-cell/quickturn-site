@@ -36,6 +36,15 @@ export const state = reactive({
    */
   draftProfileId: null,
 
+  /**
+   * Which mechanic the queue is showing: 'all', or one mechanic's id.
+   *
+   * Separate from `currentId`, which is only ever "the mechanic Settings is editing". One
+   * control used to mean both, plus the rates on an open invoice, which is why it was unclear
+   * what changing it would do.
+   */
+  queueFilter: 'all',
+
   inbox: [],
   selectedMessages: [],
   draftMessageIds: [],
@@ -168,14 +177,27 @@ export function nextNumber() {
 export const activeProfiles = () => state.profiles.filter((p) => !p.archived);
 export const archivedProfiles = () => state.profiles.filter((p) => p.archived);
 
-export const waitingMessages = () => state.inbox.filter((m) => m.status === 'new');
-export const archivedMessages = () => state.inbox.filter((m) => m.status === 'ignored');
+/**
+ * Texts from an unrecognised number have no mechanic, so they appear only under "All
+ * mechanics" — which is the default, and the view where a new mechanic's first text has to be
+ * noticed.
+ */
+const inFilter = (m) => state.queueFilter === 'all' || m.mechanic_id === state.queueFilter;
+
+export const waitingMessages = () => state.inbox.filter((m) => m.status === 'new' && inFilter(m));
+export const archivedMessages = () => state.inbox.filter((m) => m.status === 'ignored' && inFilter(m));
 export const messagesFor = (invoiceId) =>
   state.inbox.filter((m) => m.status === 'used' && m.invoice_id === invoiceId);
 
-export const invoicesForProfile = () =>
+/**
+ * Invoices for whichever mechanic the queue is filtered to, newest first.
+ *
+ * Showing all of them at once is only safe because an invoice now carries its own mechanic —
+ * opening one prices it at that mechanic's rates rather than whoever is selected.
+ */
+export const invoicesInView = () =>
   state.invoices
-    .filter((i) => i.profileId === state.currentId)
+    .filter((i) => state.queueFilter === 'all' || i.profileId === state.queueFilter)
     .slice()
     .sort((a, b) => num(b.number) - num(a.number));
 
@@ -332,6 +354,19 @@ export function startNew() {
   state.sendStatus = '';
   state.view = 'review';
   persist();
+}
+
+/**
+ * Start a blank invoice for a named mechanic.
+ *
+ * A blank invoice has no sender to inherit rates from, so the mechanic has to be stated. The
+ * queue's filter is that statement, which is why the button is unavailable under "All".
+ */
+export function startNewFor(mechanicId) {
+  if (mechanicId && mechanicId !== 'all' && state.profiles.some((p) => p.id === mechanicId)) {
+    state.currentId = mechanicId;
+  }
+  startNew();
 }
 
 export function openInvoice(id) {

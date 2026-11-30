@@ -32,7 +32,15 @@ export default {
 
     const waiting = computed(() => store.waitingMessages());
     const archived = computed(() => store.archivedMessages());
-    const invoices = computed(() => store.invoicesForProfile());
+    const invoices = computed(() => store.invoicesInView());
+    const mechanics = computed(() => store.activeProfiles());
+
+    /** One filter across all three tabs: what you are looking at should not change per tab. */
+    function setFilter(event) {
+      state.queueFilter = event.target.value;
+      state.selectedMessages = [];
+      state.queueError = '';
+    }
 
     /** A selection belongs to the tab it was made in; switching tabs starts over. */
     function go(next) {
@@ -136,6 +144,8 @@ export default {
 
     return {
       state, tab, go, groups, invoices, waiting, archived, selectedCount, locked,
+      mechanics, setFilter,
+      startNewFor: () => store.startNewFor(state.queueFilter),
       refreshing, refresh, when, money, toggle, selectGroup,
       openInvoiceTexts, toggleInvoiceTexts, shots, photoCount, togglePhotos, dataUrl,
       messagesFor: store.messagesFor,
@@ -144,7 +154,6 @@ export default {
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
       unarchiveSelected: store.unarchiveSelected,
-      startNew: store.startNew,
       openInvoice: store.openInvoice,
     };
   },
@@ -166,11 +175,21 @@ export default {
             </button>
           </nav>
 
-          <button class="btn link refresh" :disabled="refreshing" @click="refresh">
-            <span v-if="refreshing" class="spinner" aria-hidden="true"></span>
-            <span v-if="refreshing" class="sr-only">Refreshing</span>
-            <span v-else>Refresh</span>
-          </button>
+          <div class="head-tools">
+            <label class="who">
+              <span class="sr-only">Show which mechanic</span>
+              <select :value="state.queueFilter" @change="setFilter">
+                <option value="all">All mechanics</option>
+                <option v-for="m in mechanics" :key="m.id" :value="m.id">{{ m.businessName }}</option>
+              </select>
+            </label>
+
+            <button class="btn link refresh" :disabled="refreshing" @click="refresh">
+              <span v-if="refreshing" class="spinner" aria-hidden="true"></span>
+              <span v-if="refreshing" class="sr-only">Refreshing</span>
+              <span v-else>Refresh</span>
+            </button>
+          </div>
         </div>
 
         <p v-if="state.queueError" class="note warn">{{ state.queueError }}</p>
@@ -233,7 +252,8 @@ export default {
         <!-- Invoices, each holding the texts it was drafted from. -->
         <template v-else>
           <p v-if="!invoices.length" class="note">
-            No invoices yet for {{ profileName(state.currentId) }}.
+            No invoices yet<template v-if="state.queueFilter !== 'all'">
+            for {{ profileName(state.queueFilter) }}</template>.
           </p>
 
           <div v-for="inv in invoices" :key="inv.id" class="job-group">
@@ -241,7 +261,12 @@ export default {
               <tbody>
                 <tr @click="openInvoice(inv.id)">
                   <td class="num">#{{ inv.number }}</td>
-                  <td class="who">{{ inv.job.billTo || '—' }}</td>
+                  <td class="who">
+                    {{ inv.job.billTo || '—' }}
+                    <span v-if="state.queueFilter === 'all'" class="scope">
+                      {{ profileName(inv.profileId) }}
+                    </span>
+                  </td>
                   <td><span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span></td>
                   <td class="amt">{{ money(inv.total) }}</td>
                 </tr>
@@ -269,7 +294,12 @@ export default {
           </div>
 
           <div class="actions">
-            <button class="btn" @click="startNew">Start blank invoice</button>
+            <button class="btn" :disabled="state.queueFilter === 'all'" @click="startNewFor">
+              Start blank invoice
+            </button>
+            <span v-if="state.queueFilter === 'all'" class="scope">
+              Pick a mechanic above — a blank invoice needs to know whose rates to use
+            </span>
           </div>
         </template>
       </div>

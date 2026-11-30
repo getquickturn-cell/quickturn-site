@@ -174,6 +174,7 @@ function fresh() {
   store.state.photos = [];
   store.state.questions = [];
   store.state.signedIn = false;
+  store.state.queueFilter = 'all';
   store.state.cloudStatus = '';
   store.state.sendStatus = '';
   store.init();
@@ -355,14 +356,53 @@ test('deleting an invoice clears it from the editor too', () => {
   assert.equal(store.state.editingId, null);
 });
 
-test('invoicesForProfile() lists newest first and hides other mechanics', () => {
+test('the queue filter decides which invoices are listed, newest first', () => {
   const p = fresh();
   store.state.invoices.push(
     { id: 'a', profileId: p.id, number: 1001, status: 'Sent', total: 1, job: { billTo: 'A' } },
     { id: 'b', profileId: p.id, number: 1003, status: 'Draft', total: 2, job: { billTo: 'B' } },
     { id: 'c', profileId: 'other', number: 9999, status: 'Sent', total: 3, job: { billTo: 'C' } },
   );
-  assert.deepEqual(store.invoicesForProfile().map((i) => i.number), [1003, 1001]);
+
+  // Showing every mechanic at once is only safe because an invoice carries its own mechanic.
+  store.state.queueFilter = 'all';
+  assert.deepEqual(store.invoicesInView().map((i) => i.number), [9999, 1003, 1001]);
+
+  store.state.queueFilter = p.id;
+  assert.deepEqual(store.invoicesInView().map((i) => i.number), [1003, 1001]);
+});
+
+test('the queue filter applies to waiting and archived texts alike', () => {
+  const p = fresh();
+  store.state.inbox = [
+    { id: 1, status: 'new', mechanic_id: p.id, from_phone: '+13035551234', body: 'mine' },
+    { id: 2, status: 'new', mechanic_id: 'other', from_phone: '+13035559999', body: 'theirs' },
+    { id: 3, status: 'new', mechanic_id: null, from_phone: '+13035550000', body: 'unknown number' },
+    { id: 4, status: 'ignored', mechanic_id: p.id, from_phone: '+13035551234', body: 'archived mine' },
+    { id: 5, status: 'ignored', mechanic_id: 'other', from_phone: '+13035559999', body: 'archived theirs' },
+  ];
+
+  store.state.queueFilter = 'all';
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1, 2, 3]);
+  assert.deepEqual(store.archivedMessages().map((m) => m.id), [4, 5]);
+
+  store.state.queueFilter = p.id;
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1]);
+  assert.deepEqual(store.archivedMessages().map((m) => m.id), [4]);
+  assert.ok(!store.waitingMessages().some((m) => !m.mechanic_id),
+    'a text from an unknown number belongs to no mechanic, so only "All" can show it');
+});
+
+test('a blank invoice started from the queue bills as the filtered mechanic', () => {
+  const first = fresh();
+  store.addProfile();
+  const second = store.profile();
+
+  store.state.queueFilter = first.id;
+  store.startNewFor(store.state.queueFilter);
+
+  assert.equal(store.draftProfile().id, first.id);
+  assert.notEqual(first.id, second.id);
 });
 
 test('switching mechanic starts a clean invoice rather than carrying one over', () => {
