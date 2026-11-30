@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 
 import {
   applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingBusiness, missingRequired,
-  money, normPhone, num, today,
+  money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
 /** The default rates a new mechanic starts with. */
@@ -156,6 +156,25 @@ test('normPhone() produces the E.164 form Twilio sends', () => {
   assert.equal(normPhone(null), '');
 });
 
+test('smsPhonesOf() collects every number a mechanic may text from', () => {
+  const p = {
+    ...blankProfile('p1'),
+    phone: '(303) 555-1234',
+    textFrom: '303-555-9999',
+    textFrom2: '(832) 609-2284',
+    textFrom3: '',
+  };
+
+  assert.deepEqual(smsPhonesOf(p), ['+13035559999', '+18326092284', '+13035551234'],
+    'their cell, the helper, then the business line as a fallback');
+
+  // The same number typed two ways is one number, not two chances to match.
+  assert.deepEqual(smsPhonesOf({ ...blankProfile('p1'), textFrom: '303-555-1234', phone: '(303) 555-1234' }),
+    ['+13035551234']);
+
+  assert.deepEqual(smsPhonesOf(blankProfile('p1')), [], 'a new profile matches nothing yet');
+});
+
 test('missingRequired() names what blocks sending, in plain language', () => {
   assert.deepEqual(missingRequired(blankJob('2026-11-19')),
     ['who to bill', 'what was done', 'labor hours or a flat charge',
@@ -276,6 +295,24 @@ test('missingBusiness() names what makes an invoice unusable to a customer', () 
   // The placeholder name counts as missing, not as a business.
   assert.deepEqual(missingBusiness({ ...ready, businessName: 'New mechanic' }),
     ["the mechanic's business name"]);
+});
+
+test('missingBusiness() wants a labor rate but tolerates every other zero', () => {
+  const ready = {
+    ...blankProfile('p1'),
+    businessName: 'Smith Diesel',
+    phone: '(303) 555-1234',
+    payInstructions: 'Check to Smith Diesel LLC',
+  };
+
+  assert.deepEqual(missingBusiness({ ...ready, laborRate: 0 }), ['an hourly labor rate'],
+    'zero labor prices the main charge on almost every invoice at nothing');
+
+  // Each of these is a real answer: plenty of mechanics do not bill drive time or supplies,
+  // add no markup, or charge no tax.
+  assert.deepEqual(missingBusiness({
+    ...ready, driveRate: 0, roadCallFee: 0, shopSupplies: 0, partsMarkup: 0, partsTax: 0,
+  }), []);
 });
 
 test('csvFor() writes one QuickBooks row per line item', () => {

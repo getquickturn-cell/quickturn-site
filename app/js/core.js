@@ -32,6 +32,11 @@ export const today = (tz = 'America/Denver', at = Date.now()) => {
   return get('year') + '-' + get('month') + '-' + get('day');
 };
 
+/** Every number a mechanic may text from, normalised, with blanks and duplicates dropped. */
+export const smsPhonesOf = (p) => [...new Set(
+  [p.textFrom, p.textFrom2, p.textFrom3, p.phone].map(normPhone).filter(Boolean),
+)];
+
 /** Normalise a US phone to E.164, the form Twilio sends and `mechanics.sms_phone` stores. */
 export const normPhone = (v) => {
   const digits = String(v || '').replace(/\D/g, '');
@@ -42,7 +47,10 @@ export const normPhone = (v) => {
 };
 
 export const blankProfile = (id) => ({
-  id, businessName: 'New mechanic', ownerName: '', phone: '', textFrom: '', email: '', address: '',
+  id, businessName: 'New mechanic', ownerName: '', phone: '', email: '', address: '',
+  // The numbers this mechanic may text from: their own, a spouse's, a helper's. A text
+  // from a number on none of them reaches nobody, and the job is lost.
+  textFrom: '', textFrom2: '', textFrom3: '',
   laborRate: 125, driveRate: 90, roadCallFee: 150, partsMarkup: 25, partsTax: 7.25,
   shopSupplies: 0, terms: 'Due on receipt', nextNumber: 1001, payInstructions: '',
   // Put away rather than removed. Deleting a mechanic would cascade their invoices out of the
@@ -181,6 +189,13 @@ export function missingBusiness(profile) {
   }
   if (!has(profile.payInstructions)) {
     missing.push('how the customer pays');
+  }
+
+  // Only the labour rate. A mechanic may genuinely not charge for drive time, a road call,
+  // supplies, markup or tax -- zero is a real answer for each of those. Zero labour is not:
+  // it prices the main charge on almost every invoice at nothing.
+  if (!num(profile.laborRate)) {
+    missing.push('an hourly labor rate');
   }
   return missing;
 }

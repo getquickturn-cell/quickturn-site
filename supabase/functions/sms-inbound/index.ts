@@ -73,7 +73,12 @@ Deno.serve(async (req) => {
 
     const headers = { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" };
     // Which mechanic is this?
-    const m = await fetch(`${supaUrl}/rest/v1/mechanics?select=id&sms_phone=eq.${encodeURIComponent(from)}&limit=1`, { headers });
+    // Any of the mechanic's three numbers. Equality on each rather than an array contains:
+    // this match decides whether a real job is recognised or answered with "we don't know this
+    // number", so it uses the simplest query that can be verified by reading it.
+    const n = encodeURIComponent(from);
+    const match = `or=(sms_phone.eq.${n},sms_phone2.eq.${n},sms_phone3.eq.${n})`;
+    const m = await fetch(`${supaUrl}/rest/v1/mechanics?select=id&${match}&limit=1`, { headers });
     const mech = m.ok ? (await m.json())[0] : null;
 
     // First text ever from this number? They get the opt-in confirmation promised in our carrier registration.

@@ -892,6 +892,58 @@ test('saving again does not re-link texts to a second invoice', () => {
   assert.deepEqual(store.messagesFor(first.id).map((m) => m.id), [1]);
 });
 
+test('a complete job that bills nothing is blocked', () => {
+  // The failure a correct-looking invoice hides: real line items, right layout, nothing owed.
+  const p = fresh();
+  p.businessName = 'Smith Diesel';
+  p.payInstructions = 'Check to Smith Diesel LLC';
+  p.laborRate = 0;
+
+  store.state.draft.billTo = 'Mountain Freight';
+  store.state.draft.work = 'Replaced starter';
+  store.state.draft.laborHours = 3;
+  store.state.draft.noPo = true;
+
+  assert.deepEqual(store.missing(), [], 'the job itself is complete');
+  assert.equal(store.totals().total, 0);
+  assert.ok(store.missingDetails().some((g) => g.includes('every line prices to $0')));
+  assert.ok(store.missingDetails().includes('an hourly labor rate'));
+
+  p.laborRate = 125;
+  assert.deepEqual(store.missingDetails(), []);
+  assert.equal(store.totals().total, 375);
+});
+
+test('an unfinished invoice is not also told it bills nothing', () => {
+  // It bills nothing because it is empty; saying so twice is noise over the real gap.
+  const p = fresh();
+  p.businessName = 'Smith Diesel';
+  p.payInstructions = 'Check to Smith Diesel LLC';
+
+  assert.ok(store.missing().length, 'the job is incomplete');
+  assert.ok(!store.missingDetails().some((g) => g.includes('every line prices to $0')));
+});
+
+test('a text from a helper\'s phone reaches the right mechanic', () => {
+  // The job this ticket exists for: one number per mechanic meant a text from a spouse or a
+  // helper matched nobody, got told the number was not recognised, and the job was lost.
+  const p = fresh();
+  p.textFrom = '(303) 555-9999';
+  p.textFrom2 = '(832) 609-2284';
+
+  const fromHelper = { id: 1, status: 'new', mechanic_id: null, from_phone: '+18326092284', body: 'done' };
+  const fromTheirCell = { id: 2, status: 'new', mechanic_id: null, from_phone: '+13035559999', body: 'starter' };
+  const fromAStranger = { id: 3, status: 'new', mechanic_id: null, from_phone: '+15551112222', body: 'who?' };
+  store.state.inbox = [fromHelper, fromTheirCell, fromAStranger];
+
+  assert.equal(store.mechanicIdFor(fromHelper), p.id);
+  assert.equal(store.mechanicIdFor(fromTheirCell), p.id);
+  assert.equal(store.mechanicIdFor(fromAStranger), null);
+
+  store.state.queueFilter = p.id;
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1, 2]);
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.

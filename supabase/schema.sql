@@ -5,10 +5,25 @@
 create table if not exists public.mechanics (
   id          text primary key,
   data        jsonb not null,               -- profile: business name, rates, phone, etc.
-  sms_phone   text,                         -- normalized +1XXXXXXXXXX the mechanic texts from
+  -- Up to three normalized +1XXXXXXXXXX numbers a mechanic may text from: their own, a
+  -- spouse's, a helper's. Three columns rather than an array because the lookup in
+  -- sms-inbound is then plain equality, and that function must never fail to match a sender.
+  sms_phone   text,
+  sms_phone2  text,
+  sms_phone3  text,
   updated_at  timestamptz not null default now(),
   updated_by  uuid default auth.uid()
 );
+
+-- Existing databases: the table above is `create table if not exists`, so the columns need
+-- adding on their own. Safe to run repeatedly.
+alter table public.mechanics add column if not exists sms_phone2 text;
+alter table public.mechanics add column if not exists sms_phone3 text;
+
+-- One index per column; the lookup is an OR of three equalities.
+create index if not exists mechanics_sms_phone_idx  on public.mechanics (sms_phone);
+create index if not exists mechanics_sms_phone2_idx on public.mechanics (sms_phone2);
+create index if not exists mechanics_sms_phone3_idx on public.mechanics (sms_phone3);
 
 create table if not exists public.invoices (
   id          text primary key,

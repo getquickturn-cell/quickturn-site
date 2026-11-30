@@ -11,7 +11,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { normPhone } from '../core.js';
+import { smsPhonesOf } from '../core.js';
 
 export default {
   setup() {
@@ -38,11 +38,11 @@ export default {
     }
 
     /**
-     * The number `sms-inbound` matches an incoming text against, shown back in the exact form it
-     * is stored in. A mechanic texting from a number that is not this one gets "we don't
+     * Every number `sms-inbound` will match an incoming text against, shown in the exact form it
+     * is stored in. A mechanic texting from a number that is on none of them gets "we don't
      * recognise this number", and the reason is invisible unless it is spelled out here.
      */
-    const smsMatch = computed(() => normPhone(profile.value.textFrom || profile.value.phone));
+    const smsMatches = computed(() => smsPhonesOf(profile.value));
 
     const invoiceCount = computed(() =>
       state.invoices.filter((i) => i.profileId === state.currentId).length);
@@ -81,7 +81,7 @@ export default {
     }
 
     return {
-      state, profile, smsMatch, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
+      state, profile, smsMatches, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
       mechanics, pickMechanic, addValue: ADD,
       restoreProfile: store.restoreProfile,
       touch: store.touchProfile,
@@ -126,18 +126,32 @@ export default {
           <label>Owner name <input v-model="profile.ownerName" @input="touch"></label>
           <label>Email <input v-model="profile.email" type="email" @input="touch"></label>
           <label>Business phone <input v-model="profile.phone" inputmode="tel" @input="touch"></label>
-          <label>Cell they text from <span class="opt">if different</span>
+          <label>Address <input v-model="profile.address" @input="touch"></label>
+        </div>
+
+        <p class="note inline sub-head">Numbers they text from</p>
+        <p class="note">
+          Up to three — their own cell, a spouse's, a helper's. A text from a number that is on
+          none of them is not recognised, and the job is lost.
+        </p>
+        <div class="grid-2">
+          <label>Their cell
             <input v-model="profile.textFrom" inputmode="tel" @input="touch">
           </label>
+          <label>Second number <span class="opt">optional</span>
+            <input v-model="profile.textFrom2" inputmode="tel" @input="touch">
+          </label>
+          <label>Third number <span class="opt">optional</span>
+            <input v-model="profile.textFrom3" inputmode="tel" @input="touch">
+          </label>
         </div>
-        <label>Address <input v-model="profile.address" @input="touch"></label>
 
-        <p class="note" :class="smsMatch ? 'ok' : 'warn'">
-          <template v-if="smsMatch">
-            Texts from <b>{{ smsMatch }}</b> reach this mechanic's queue.
+        <p class="note" :class="smsMatches.length ? 'ok' : 'warn'">
+          <template v-if="smsMatches.length">
+            Texts from {{ smsMatches.join(', ') }} reach this mechanic's queue.
           </template>
           <template v-else>
-            No phone number set, so texts from this mechanic will not be recognised.
+            No number set, so texts from this mechanic will not be recognised.
           </template>
         </p>
       </div>

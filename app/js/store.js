@@ -9,7 +9,7 @@ import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
   applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingBusiness,
-  missingRequired, normPhone, num, today,
+  missingRequired, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
 const STORE_KEY = 'qt_invoice_v1';
@@ -152,8 +152,21 @@ export const draftHasContent = () => {
     || (j.extras || []).some((x) => text(x.desc) || num(x.amount));
 };
 
-/** The same question asked of the business sending the invoice, not the job on it. */
-export const missingDetails = () => missingBusiness(draftProfile());
+/**
+ * What is wrong beyond the job fields: the business sending the invoice, and whether there is
+ * anything to bill at all.
+ */
+export function missingDetails() {
+  const gaps = missingBusiness(draftProfile());
+
+  // A rate left at zero prices its line at zero and the invoice still looks finished -- correct
+  // layout, real line items, nothing owed. Checked only once the job itself is complete, so an
+  // invoice that is merely unfinished does not also get told it bills nothing.
+  if (!missing().length && totals().total <= 0) {
+    gaps.push('something to bill \u2014 every line prices to $0, so check the rates in Settings');
+  }
+  return gaps;
+}
 
 /** The invoice being edited, or a preview-only stand-in for an unsaved draft. */
 export const currentInvoice = () => {
@@ -210,7 +223,7 @@ export function mechanicIdFor(m) {
   if (m.mechanic_id && state.profiles.some((p) => p.id === m.mechanic_id)) return m.mechanic_id;
   const from = normPhone(m.from_phone);
   if (!from) return null;
-  const match = state.profiles.find((p) => normPhone(p.textFrom || p.phone) === from);
+  const match = state.profiles.find((p) => smsPhonesOf(p).includes(from));
   return match ? match.id : null;
 }
 

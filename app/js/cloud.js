@@ -183,16 +183,31 @@ async function rest(path, opts = {}) {
 }
 
 /**
- * `sms_phone` is how `sms-inbound` matches an incoming text to a mechanic, by exact E.164 match.
- * `textFrom` wins over `phone` because the number a mechanic texts from is often their personal
- * cell, not the business line printed on the invoice.
+ * The sms_phone columns are how `sms-inbound` matches an incoming text to a mechanic, by exact
+ * E.164 match on any of them. The texting numbers win over the business line, because the number
+ * a mechanic texts from is usually their personal cell, not what the invoice prints.
  */
-const mechRow = (p) => ({
-  id: p.id,
-  data: p,
-  sms_phone: normPhoneOrNull(p.textFrom || p.phone),
-  updated_at: new Date().toISOString(),
-});
+const mechRow = (p) => {
+  // Every number this mechanic may text from, in the three columns sms-inbound matches on.
+  // The business line is included only as a fallback when no texting number is given, since
+  // plenty of mechanics text from the same phone the invoice prints.
+  const numbers = [p.textFrom, p.textFrom2, p.textFrom3]
+    .map(normPhoneOrNull).filter(Boolean);
+  if (!numbers.length) {
+    const fallback = normPhoneOrNull(p.phone);
+    if (fallback) numbers.push(fallback);
+  }
+  const unique = [...new Set(numbers)];
+
+  return {
+    id: p.id,
+    data: p,
+    sms_phone: unique[0] ?? null,
+    sms_phone2: unique[1] ?? null,
+    sms_phone3: unique[2] ?? null,
+    updated_at: new Date().toISOString(),
+  };
+};
 
 /** Null rather than "+" for a blank field, so an empty profile cannot claim every unmatched text. */
 function normPhoneOrNull(v) {
