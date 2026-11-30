@@ -279,7 +279,7 @@ export default {
                   @click="textInvoice">
             {{ state.busy === 'send' ? 'Sending…' : 'Text invoice to mechanic' }}
           </button>
-          <button class="btn" @click="save">Save</button>
+          <button class="btn green" @click="save">Save draft</button>
           <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
           <button v-if="deletable" class="btn warn-btn" @click="discard">Delete draft</button>
         </div>
