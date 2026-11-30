@@ -203,6 +203,19 @@ async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Prom
 
   const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID"), tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
   if (!sid || !tok) return json({ error: "Texting isn't set up (Twilio keys missing)." }, 500);
+
+  // Check the shape before Twilio does. An Account SID is "AC" plus 32 hex characters; anything
+  // else comes back as "Authentication Error - invalid username", which reads like a password
+  // problem and sends you looking in the wrong place. The usual cause is an API Key (SK...) or a
+  // Messaging Service (MG...) pasted into TWILIO_ACCOUNT_SID.
+  if (!/^AC[0-9a-f]{32}$/i.test(sid)) {
+    const looksLike = sid.slice(0, 2).toUpperCase();
+    console.error("TWILIO_ACCOUNT_SID is not an Account SID", JSON.stringify({ length: sid.length, prefix: looksLike }));
+    return json({
+      error: `TWILIO_ACCOUNT_SID is not an Account SID (it starts "${looksLike}" and is ${sid.length} characters). `
+        + "An Account SID starts with AC and is 34 characters. Fix it in the Edge Function secrets.",
+    }, 500);
+  }
   const form = new URLSearchParams({ To: to, Body: text, MediaUrl: mediaUrl,
     MessagingServiceSid: secret("TWILIO_MESSAGING_SERVICE_SID") || "MG4be66452cab58c2fb7ac51a0ca8f0c0e" });
   const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, { method: "POST",
