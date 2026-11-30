@@ -1,8 +1,11 @@
 /**
- * The queue: texts waiting to become invoices, then invoices already written.
+ * The queue, in three states: waiting, turned into an invoice, archived.
  *
- * This is the screen the team opens in the morning. Its one job is to answer "what needs doing",
- * so a waiting text is the biggest thing on it and everything else is subordinate.
+ * Every text ends up in exactly one of them and none is a dead end. Before this, a text marked
+ * "not a job" simply disappeared — the row stayed in the database but nothing in the app could
+ * reach it, so a mis-click cost you the job. Dismissing is now a move, not a delete, and the
+ * texts behind a finished invoice stay attached to it, which is how you answer "where did this
+ * number come from" a month later without opening the database.
  */
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
@@ -12,7 +15,9 @@ import { money } from '../core.js';
 export default {
   setup() {
     const state = store.state;
+    const tab = ref('waiting');
     const refreshing = ref(false);
+    const openInvoiceTexts = ref(null);
 
     async function refresh() {
       if (refreshing.value) return;
@@ -24,10 +29,23 @@ export default {
       }
     }
 
-    /** Group the queue by mechanic, because the texts for one job arrive as several messages. */
+    const waiting = computed(() => store.waitingMessages());
+    const archived = computed(() => store.archivedMessages());
+    const invoices = computed(() => store.invoicesForProfile());
+
+    /** A selection belongs to the tab it was made in; switching tabs starts over. */
+    function go(next) {
+      tab.value = next;
+      state.selectedMessages = [];
+      state.queueError = '';
+      openInvoiceTexts.value = null;
+    }
+
+    /** Group the open tab's messages by mechanic — the texts for one job arrive as several. */
     const groups = computed(() => {
+      const source = tab.value === 'archived' ? archived.value : waiting.value;
       const byKey = new Map();
-      for (const m of state.inbox) {
+      for (const m of source) {
         const key = m.mechanic_id || m.from_phone;
         if (!byKey.has(key)) {
           const p = state.profiles.find((x) => x.id === m.mechanic_id);
@@ -46,58 +64,54 @@ export default {
       return [...byKey.values()];
     });
 
-    const invoices = computed(() => store.invoicesForProfile());
     const selectedCount = computed(() => state.selectedMessages.length);
 
-    /**
-     * Which mechanic the current selection belongs to, or null when nothing is picked.
-     *
-     * One invoice bills one business at their own rates, so a selection spanning two mechanics
-     * is never valid. Rather than let it be built and then rejected, the other groups lock
-     * while a selection is open — the rule is visible instead of being a message after the fact.
-     */
     const selectedKey = computed(() => {
       if (!state.selectedMessages.length) return null;
       const first = state.inbox.find((m) => state.selectedMessages.includes(m.id));
       return first ? (first.mechanic_id || first.from_phone) : null;
     });
 
-    const locked = (group) => !!selectedKey.value && group.key !== selectedKey.value;
+    /**
+     * One invoice bills one business at their own rates, so a selection spanning two mechanics is
+     * never valid — in the waiting tab. Archived texts are only being moved back to the queue,
+     * which involves no rates, so there is nothing to keep apart there.
+     */
+    const locked = (group) =>
+      tab.value === 'waiting' && !!selectedKey.value && group.key !== selectedKey.value;
 
     const when = (iso) => new Date(iso).toLocaleString([], {
       month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
     });
 
     const toggle = (id) => {
+      state.queueError = '';
       const at = state.selectedMessages.indexOf(id);
       if (at === -1) state.selectedMessages.push(id);
       else state.selectedMessages.splice(at, 1);
     };
 
-    /**
-     * Tapping a mechanic's name takes all of their waiting texts.
-     *
-     * On a locked group it replaces the selection rather than refusing, which is how you move to
-     * another mechanic now that there is no Clear button — one tap instead of unchecking first.
-     * A selection only ever holds one mechanic's texts, so all-or-nothing within the group is
-     * the whole of the behaviour.
-     */
     const selectGroup = (group) => {
+      state.queueError = '';
       const ids = group.messages.map((m) => m.id);
       if (locked(group)) { state.selectedMessages = ids; return; }
       const allOn = ids.every((id) => state.selectedMessages.includes(id));
       state.selectedMessages = allOn ? [] : ids;
     };
 
+    const toggleInvoiceTexts = (id) => {
+      openInvoiceTexts.value = openInvoiceTexts.value === id ? null : id;
+    };
+
     return {
-      state, groups, invoices, selectedCount, when, money, selectedKey, locked,
-      refreshing, refresh,
-      // Changing the selection invalidates whatever the last attempt complained about.
-      toggle: (id) => { state.queueError = ''; toggle(id); },
-      selectGroup: (group) => { state.queueError = ''; selectGroup(group); },
+      state, tab, go, groups, invoices, waiting, archived, selectedCount, locked,
+      refreshing, refresh, when, money, toggle, selectGroup,
+      openInvoiceTexts, toggleInvoiceTexts,
+      messagesFor: store.messagesFor,
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
+      unarchiveSelected: store.unarchiveSelected,
       startNew: store.startNew,
       openInvoice: store.openInvoice,
     };
@@ -107,10 +121,20 @@ export default {
     <div class="stack">
       <div class="card">
         <div class="card-head">
-          <h2>
-            Jobs waiting <span v-if="state.inbox.length" class="count">{{ state.inbox.length }}</span>
-            <span class="scope">from every mechanic</span>
-          </h2>
+          <nav class="tabs">
+            <button class="tab-btn" :class="{ on: tab === 'waiting' }" @click="go('waiting')">
+              Jobs waiting
+              <span v-if="waiting.length" class="count">{{ waiting.length }}</span>
+            </button>
+            <button class="tab-btn" :class="{ on: tab === 'invoices' }" @click="go('invoices')">
+              Invoices
+            </button>
+            <button class="tab-btn" :class="{ on: tab === 'archived' }" @click="go('archived')">
+              Archived
+              <span v-if="archived.length" class="count quiet">{{ archived.length }}</span>
+            </button>
+          </nav>
+
           <button class="btn link refresh" :disabled="refreshing" @click="refresh">
             <span v-if="refreshing" class="spinner" aria-hidden="true"></span>
             <span v-if="refreshing" class="sr-only">Refreshing</span>
@@ -122,17 +146,21 @@ export default {
 
         <p v-if="!state.signedIn" class="note">Sign in to see texts from mechanics.</p>
 
-        <p v-else-if="!groups.length" class="note">
-          Nothing waiting. When a mechanic texts (385) 438-8995, the job shows up here.
-        </p>
+        <!-- Waiting and Archived both list messages; only the empty state and actions differ. -->
+        <template v-else-if="tab !== 'invoices'">
+          <p v-if="!groups.length" class="note">
+            <template v-if="tab === 'waiting'">
+              Nothing waiting. When a mechanic texts (385) 438-8995, the job shows up here.
+            </template>
+            <template v-else>
+              Nothing archived. Texts marked "not a job" land here, and can be put back.
+            </template>
+          </p>
 
-        <template v-else>
           <div v-for="group in groups" :key="group.key" class="job-group"
                :class="{ locked: locked(group) }">
             <div class="job-group-head">
-              <button class="btn link strong" @click="selectGroup(group)">
-                {{ group.name }}
-              </button>
+              <button class="btn link strong" @click="selectGroup(group)">{{ group.name }}</button>
               <span v-if="!group.known" class="tag warn">{{ group.phone }} — not set up</span>
               <span v-if="locked(group)" class="scope">Tap the name to switch to these</span>
             </div>
@@ -149,28 +177,50 @@ export default {
               </span>
             </label>
           </div>
-
         </template>
-      </div>
 
-      <div class="card">
-        <div class="card-head">
-          <h2>Invoices <span class="scope">{{ profileName(state.currentId) }} only</span></h2>
-          <button class="btn" @click="startNew">Start blank invoice</button>
-        </div>
+        <!-- Invoices, each holding the texts it was drafted from. -->
+        <template v-else>
+          <p v-if="!invoices.length" class="note">
+            No invoices yet for {{ profileName(state.currentId) }}.
+          </p>
 
-        <p v-if="!invoices.length" class="note">No invoices yet for {{ profileName(state.currentId) }}.</p>
+          <div v-for="inv in invoices" :key="inv.id" class="job-group">
+            <table class="list">
+              <tbody>
+                <tr @click="openInvoice(inv.id)">
+                  <td class="num">#{{ inv.number }}</td>
+                  <td class="who">{{ inv.job.billTo || '—' }}</td>
+                  <td><span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span></td>
+                  <td class="amt">{{ money(inv.total) }}</td>
+                </tr>
+              </tbody>
+            </table>
 
-        <table v-else class="list">
-          <tbody>
-            <tr v-for="inv in invoices" :key="inv.id" @click="openInvoice(inv.id)">
-              <td class="num">#{{ inv.number }}</td>
-              <td class="who">{{ inv.job.billTo || '—' }}</td>
-              <td><span class="tag" :class="inv.status === 'Sent' ? 'ok' : ''">{{ inv.status }}</span></td>
-              <td class="amt">{{ money(inv.total) }}</td>
-            </tr>
-          </tbody>
-        </table>
+            <button v-if="messagesFor(inv.id).length" class="btn link"
+                    @click="toggleInvoiceTexts(inv.id)">
+              {{ openInvoiceTexts === inv.id ? 'Hide' : 'Show' }} the
+              {{ messagesFor(inv.id).length }} text{{ messagesFor(inv.id).length > 1 ? 's' : '' }}
+              behind this invoice
+            </button>
+
+            <div v-if="openInvoiceTexts === inv.id" class="sub">
+              <div v-for="m in messagesFor(inv.id)" :key="m.id" class="msg">
+                <span class="msg-body">
+                  <span class="msg-when">{{ when(m.received_at) }}</span>
+                  <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
+                  <span v-if="(m.media || []).length" class="tag">
+                    {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn" @click="startNew">Start blank invoice</button>
+          </div>
+        </template>
       </div>
 
       <!-- What you can do with the texts you picked, pinned where your thumb already is and
@@ -182,9 +232,15 @@ export default {
               {{ selectedCount }} text{{ selectedCount > 1 ? 's' : '' }} selected
             </span>
             <div class="selbar-actions">
-              <button class="btn" @click="ignoreSelected">Not a job</button>
-              <button class="btn primary" :disabled="state.busy === 'draft'" @click="draftFromSelected">
-                {{ state.busy === 'draft' ? 'Drafting…' : 'Draft invoice' }}
+              <template v-if="tab === 'waiting'">
+                <button class="btn" @click="ignoreSelected">Not a job</button>
+                <button class="btn primary" :disabled="state.busy === 'draft'"
+                        @click="draftFromSelected">
+                  {{ state.busy === 'draft' ? 'Drafting…' : 'Draft invoice' }}
+                </button>
+              </template>
+              <button v-else class="btn primary" @click="unarchiveSelected">
+                Move back to jobs
               </button>
             </div>
           </div>

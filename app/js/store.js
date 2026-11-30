@@ -132,6 +132,18 @@ export function nextNumber() {
   return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), 0) || 1001;
 }
 
+/**
+ * The inbox split by what has happened to each message.
+ *
+ * `waiting` is work to do, `archived` is what someone dismissed, and `messagesFor` finds the
+ * texts behind a finished invoice — which is how the team answers "where did this number come
+ * from" weeks later, without going to the database.
+ */
+export const waitingMessages = () => state.inbox.filter((m) => m.status === 'new');
+export const archivedMessages = () => state.inbox.filter((m) => m.status === 'ignored');
+export const messagesFor = (invoiceId) =>
+  state.inbox.filter((m) => m.status === 'used' && m.invoice_id === invoiceId);
+
 export const invoicesForProfile = () =>
   state.invoices
     .filter((i) => i.profileId === state.currentId)
@@ -535,7 +547,18 @@ export async function ignoreSelected() {
   state.queueError = '';
   await guard('ignore', () => cloud.ignoreMessages(ids));
   await refreshInbox();
-  toast('Moved out of the queue');
+  toast(`Archived ${ids.length} text${ids.length > 1 ? 's' : ''}`);
+}
+
+/** Put archived texts back in the queue. Nothing here is ever deleted, only moved. */
+export async function unarchiveSelected() {
+  if (!state.selectedMessages.length) { toast('Check some texts first'); return; }
+  const ids = state.selectedMessages.slice();
+  state.selectedMessages = [];
+  state.queueError = '';
+  await guard('unarchive', () => cloud.unarchiveMessages(ids));
+  await refreshInbox();
+  toast(`Moved ${ids.length} text${ids.length > 1 ? 's' : ''} back to the queue`);
 }
 
 // ---------------------------------------------------------------------------

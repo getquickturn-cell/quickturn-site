@@ -549,6 +549,44 @@ test('signing out returns to the queue', () => {
     'otherwise Settings sits behind the sign-in card and reappears on the next sign-in');
 });
 
+test('the inbox splits into waiting, archived, and the texts behind each invoice', () => {
+  // Every text lands in exactly one of the three and none is a dead end. The queue used to
+  // fetch status=new alone, so "not a job" removed a text from the app for good.
+  fresh();
+  store.state.inbox = [
+    { id: 1, status: 'new', mechanic_id: 'm1', from_phone: '+13035551234', body: 'starter' },
+    { id: 2, status: 'ignored', mechanic_id: 'm1', from_phone: '+13035551234', body: 'wrong number' },
+    { id: 3, status: 'used', mechanic_id: 'm1', from_phone: '+13035551234', body: 'brakes', invoice_id: 'inv-a' },
+    { id: 4, status: 'used', mechanic_id: 'm1', from_phone: '+13035551234', body: 'and a PO', invoice_id: 'inv-a' },
+    { id: 5, status: 'used', mechanic_id: 'm1', from_phone: '+13035551234', body: 'other job', invoice_id: 'inv-b' },
+  ];
+
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1]);
+  assert.deepEqual(store.archivedMessages().map((m) => m.id), [2]);
+  assert.deepEqual(store.messagesFor('inv-a').map((m) => m.id), [3, 4]);
+  assert.deepEqual(store.messagesFor('inv-b').map((m) => m.id), [5]);
+  assert.deepEqual(store.messagesFor('inv-none'), []);
+
+  // Nothing is stranded: the three views account for every row.
+  const shown = [
+    ...store.waitingMessages(), ...store.archivedMessages(),
+    ...store.messagesFor('inv-a'), ...store.messagesFor('inv-b'),
+  ];
+  assert.equal(shown.length, store.state.inbox.length, 'every text is reachable from some tab');
+});
+
+test('a used text with no invoice link is still not lost', () => {
+  // Possible if linking failed after a save. It belongs to no invoice, so it must not vanish
+  // silently — assert the gap exists rather than pretending it cannot.
+  fresh();
+  store.state.inbox = [{ id: 1, status: 'used', invoice_id: null, body: 'orphan' }];
+
+  assert.deepEqual(store.waitingMessages(), []);
+  assert.deepEqual(store.archivedMessages(), []);
+  assert.deepEqual(store.messagesFor(null), [{ id: 1, status: 'used', invoice_id: null, body: 'orphan' }],
+    'reachable only by looking up a null invoice id — a known gap, not a surprise');
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.

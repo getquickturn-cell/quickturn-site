@@ -285,9 +285,19 @@ export async function pull(state) {
 // Inbox
 // ---------------------------------------------------------------------------
 
+/**
+ * Every message, not just the unactioned ones.
+ *
+ * The queue used to fetch `status=eq.new` alone, so a message became invisible the moment it was
+ * drafted or dismissed — "not a job" was unrecoverable. All three states come down together now
+ * and the view splits them: waiting, attached to an invoice, archived.
+ *
+ * One request with a generous limit rather than three: at pilot volume — five mechanics, a
+ * handful of jobs a day — the whole table is smaller than a single page of results.
+ */
 export const loadInbox = () => rest(
-  'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status'
-  + '&status=eq.new&order=received_at.desc&limit=100',
+  'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status,invoice_id'
+  + '&order=received_at.desc&limit=400',
 );
 
 const setMessages = (ids, patch) => rest(`inbound_messages?id=in.(${ids.join(',')})`, {
@@ -296,6 +306,9 @@ const setMessages = (ids, patch) => rest(`inbound_messages?id=in.(${ids.join(','
 
 export const ignoreMessages = (ids) => setMessages(ids, { status: 'ignored' });
 export const useMessages = (ids, invoiceId) => setMessages(ids, { status: 'used', invoice_id: invoiceId });
+
+/** Back to the queue. Clears any invoice link, since an archived message never had a real one. */
+export const unarchiveMessages = (ids) => setMessages(ids, { status: 'new', invoice_id: null });
 
 // ---------------------------------------------------------------------------
 // Edge Functions
