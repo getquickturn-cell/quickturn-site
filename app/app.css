@@ -662,6 +662,11 @@ input.code { max-width: 300px; }
 .charge-math b { color: var(--ink); font-size: 16px; margin-left: 8px; }
 
 .part { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+
+/* The add button follows the last row it adds to, so it needs more air than the rows give each
+   other — otherwise it reads as another row rather than the control that makes one. Covers
+   "+ Add a charge" too, since those rows are .part as well. */
+.part + .btn { margin-top: 16px; }
 .part input { margin-top: 0; }
 .part-desc { flex: 1 1 auto; min-width: 0; }
 .part-qty { flex: 0 0 60px; text-align: center; }
