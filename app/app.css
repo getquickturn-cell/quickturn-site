@@ -256,11 +256,10 @@ body {
 }
 .card-head h2 { margin: 0; }
 
-.card.danger { border-color: #fecaca; }
-
-/* The note above names what gets destroyed. Without a gap the button reads as part of that same
-   block rather than the action it triggers — the one button on the screen that wants a pause. */
-.card.danger .btn { margin-top: 14px; }
+/* A note explains; the button acts. Flush against each other they read as one block, and the
+   button gets clicked past. This was scoped to the delete card until that became Archive and
+   the rule quietly stopped applying — so it is stated once, for any note followed by a button. */
+.note + .btn { margin-top: 14px; }
 .card.total-card { position: sticky; bottom: 0; box-shadow: 0 -6px 20px rgb(15 23 42 / 0.07); }
 
 .sub {
