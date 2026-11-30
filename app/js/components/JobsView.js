@@ -108,6 +108,7 @@ export default {
       refreshing, refresh, when, money, toggle, selectGroup,
       openInvoiceTexts, toggleInvoiceTexts,
       messagesFor: store.messagesFor,
+      clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
       draftFromSelected: store.draftFromSelected,
       ignoreSelected: store.ignoreSelected,
@@ -230,6 +231,7 @@ export default {
           <div class="selbar-inner">
             <span class="selbar-count">
               {{ selectedCount }} text{{ selectedCount > 1 ? 's' : '' }} selected
+              <button class="btn link" @click="clearSelection">Clear</button>
             </span>
             <div class="selbar-actions">
               <template v-if="tab === 'waiting'">

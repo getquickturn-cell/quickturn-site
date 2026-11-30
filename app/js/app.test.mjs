@@ -393,22 +393,60 @@ test('switching mechanic leaves you on the screen you were already on', () => {
   assert.equal(store.state.view, 'jobs');
 });
 
-test('a mechanic cannot be removed down to none', () => {
+test('the last active mechanic cannot be archived', () => {
   const p = fresh();
-  store.deleteProfile(p.id);
-  assert.equal(store.state.profiles.length, 1, 'the app always needs one mechanic to invoice as');
+  store.archiveProfile(p.id);
+  assert.equal(store.activeProfiles().length, 1, 'the app always needs one mechanic to invoice as');
+  assert.equal(p.archived, false);
 });
 
-test('removing a mechanic takes their invoices with them', () => {
+test('archiving a mechanic keeps every invoice they had', () => {
+  // This replaced a delete. `invoices.mechanic_id` is `on delete cascade`, so removing the
+  // mechanic row took their whole billing history out of the database — sent invoices included,
+  // for every browser at once. Nothing in the app deletes a mechanic now.
   const first = fresh();
   store.state.invoices.push({
     id: 'x', profileId: first.id, number: 1001, status: 'Sent', total: 1, job: { billTo: 'A' },
   });
   store.addProfile();
 
-  store.deleteProfile(first.id);
-  assert.equal(store.state.profiles.length, 1);
-  assert.equal(store.state.invoices.length, 0, 'orphan invoices would show under the wrong name');
+  store.archiveProfile(first.id);
+
+  assert.equal(store.state.profiles.length, 2, 'the profile is kept, only flagged');
+  assert.equal(store.state.invoices.length, 1, 'their invoices survive');
+  assert.deepEqual(store.archivedProfiles().map((p) => p.id), [first.id]);
+  assert.equal(store.activeProfiles().length, 1);
+  assert.notEqual(store.state.currentId, first.id, 'the app moves off the archived mechanic');
+});
+
+test('an archived mechanic comes back whole', () => {
+  const first = fresh();
+  first.laborRate = 175;
+  store.addProfile();
+  store.archiveProfile(first.id);
+
+  store.restoreProfile(first.id);
+
+  assert.equal(store.activeProfiles().length, 2);
+  assert.deepEqual(store.archivedProfiles(), []);
+  assert.equal(store.state.profiles.find((p) => p.id === first.id).laborRate, 175,
+    'rates come back with them');
+});
+
+test('the app never opens on an archived mechanic', () => {
+  // A sync from another browser can archive whichever mechanic this one had loaded.
+  const first = fresh();
+  store.addProfile();
+  const second = store.profile();
+  store.state.currentId = first.id;
+  first.archived = true;
+  store.persist();
+
+  store.state.profiles = [];
+  store.init();
+
+  assert.equal(store.state.currentId, second.id);
+  assert.equal(store.profile().archived, false);
 });
 
 test('line-item helpers add and remove rows', () => {

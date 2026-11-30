@@ -38,6 +38,9 @@ export default {
      */
     const signedOut = computed(() => state.configured && !state.signedIn);
 
+    /** Archived mechanics stay out of the picker; Settings is where they come back from. */
+    const pickable = computed(() => store.activeProfiles());
+
     const view = computed(() => {
       if (signedOut.value) return 'SignIn';
       if (state.view === 'settings') return 'SettingsView';
@@ -45,7 +48,7 @@ export default {
     });
 
     return {
-      state, view, signedOut, addValue: ADD_MECHANIC,
+      state, view, signedOut, pickable, addValue: ADD_MECHANIC,
       // Switching mechanic is one of the most frequent actions during the pilot — the team checks
       // invoices across five of them — so it belongs in the header, not buried in Settings.
       // Adding one rides along in the same menu: it is the same question, "which mechanic".
@@ -78,7 +81,7 @@ export default {
         <label class="who">
           <span class="sr-only">Invoicing as</span>
           <select :value="state.currentId" @change="pickProfile">
-            <option v-for="p in state.profiles" :key="p.id" :value="p.id">{{ p.businessName }}</option>
+            <option v-for="p in pickable" :key="p.id" :value="p.id">{{ p.businessName }}</option>
             <option disabled>──────────</option>
             <option :value="addValue">+ Add a mechanic</option>
           </select>

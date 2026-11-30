@@ -76,8 +76,11 @@ function load() {
     state.editingId = null;
   }
 
-  if (!state.profiles.some((p) => p.id === state.currentId)) {
-    state.currentId = state.profiles[0].id;
+  // Never open on an archived mechanic: a sync from another browser can archive the one this
+  // browser had loaded.
+  const usable = state.profiles.filter((p) => !p.archived);
+  if (!usable.some((p) => p.id === state.currentId)) {
+    state.currentId = (usable[0] || state.profiles[0]).id;
   }
 }
 
@@ -103,7 +106,8 @@ export function persist() {
 // Derived values
 // ---------------------------------------------------------------------------
 
-export const profile = () => state.profiles.find((p) => p.id === state.currentId) || state.profiles[0];
+export const profile = () =>
+  state.profiles.find((p) => p.id === state.currentId) || activeProfiles()[0] || state.profiles[0];
 export const totals = () => calc(profile(), state.draft);
 export const missing = () => missingRequired(state.draft);
 
@@ -139,6 +143,13 @@ export function nextNumber() {
  * texts behind a finished invoice — which is how the team answers "where did this number come
  * from" weeks later, without going to the database.
  */
+/**
+ * Mechanics still in use, and those put away. Nothing is removed, so every invoice, rate and
+ * phone number of an archived mechanic survives and comes back intact when they do.
+ */
+export const activeProfiles = () => state.profiles.filter((p) => !p.archived);
+export const archivedProfiles = () => state.profiles.filter((p) => p.archived);
+
 export const waitingMessages = () => state.inbox.filter((m) => m.status === 'new');
 export const archivedMessages = () => state.inbox.filter((m) => m.status === 'ignored');
 export const messagesFor = (invoiceId) =>
@@ -231,8 +242,8 @@ export async function syncNow() {
     if (!result.uploaded && result.profiles) {
       state.profiles = result.profiles;
       state.invoices = result.invoices;
-      if (!state.profiles.some((p) => p.id === state.currentId)) {
-        state.currentId = state.profiles[0].id;
+      if (!activeProfiles().some((p) => p.id === state.currentId)) {
+        state.currentId = (activeProfiles()[0] || state.profiles[0]).id;
       }
       if (state.editingId && !state.invoices.some((i) => i.id === state.editingId)) {
         state.editingId = null;
@@ -394,14 +405,40 @@ export function addProfile() {
   queueMechanic(p);
 }
 
-export function deleteProfile(id) {
-  if (state.profiles.length < 2) { toast('Keep at least one mechanic'); return; }
-  state.profiles = state.profiles.filter((p) => p.id !== id);
-  state.invoices = state.invoices.filter((i) => i.profileId !== id);
-  if (state.currentId === id) state.currentId = state.profiles[0].id;
+/**
+ * Archive a mechanic rather than delete them.
+ *
+ * Deleting used to mean DELETE on the mechanics row — and `invoices.mechanic_id` is declared
+ * `on delete cascade`, so it took every invoice that mechanic ever had with it, sent ones
+ * included, out of the database entirely. One mis-click on a confirm dialog and a year of
+ * billing history was gone from every browser at once.
+ *
+ * Archiving is a flag on the profile, so the row and all its invoices stay exactly where they
+ * are and the mechanic can be brought back whole.
+ */
+export function archiveProfile(id) {
+  if (activeProfiles().length < 2) { toast('Keep at least one active mechanic'); return; }
+  const p = state.profiles.find((x) => x.id === id);
+  if (!p) return;
+
+  p.archived = true;
+  if (state.currentId === id) {
+    state.currentId = activeProfiles()[0].id;
+    startNew();
+    state.view = 'settings';
+  }
   persist();
-  guard('delete', () => cloud.remove('mechanics', id));
-  toast('Mechanic removed');
+  guard('archive', () => cloud.saveMechanic(p));
+  toast(`${p.businessName} archived`);
+}
+
+export function restoreProfile(id) {
+  const p = state.profiles.find((x) => x.id === id);
+  if (!p) return;
+  p.archived = false;
+  persist();
+  guard('restore', () => cloud.saveMechanic(p));
+  toast(`${p.businessName} is back`);
 }
 
 /**

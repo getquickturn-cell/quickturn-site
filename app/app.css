@@ -526,6 +526,18 @@ input.code {
   .spinner { animation-duration: 2s; }
 }
 
+/* An archived mechanic and the way back. Rows rather than a list, because each one is an
+   action, and the name has to be readable enough to recognise months later. */
+.archived-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.archived-name { font-weight: 600; }
+
 .job-group-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 /* Another mechanic's texts while a selection is open. Dimmed rather than hidden: the job is

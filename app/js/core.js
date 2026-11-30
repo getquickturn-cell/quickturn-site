@@ -45,6 +45,9 @@ export const blankProfile = (id) => ({
   id, businessName: 'New mechanic', ownerName: '', phone: '', textFrom: '', email: '', address: '',
   laborRate: 125, driveRate: 90, roadCallFee: 150, partsMarkup: 25, partsTax: 7.25,
   shopSupplies: 0, terms: 'Due on receipt', nextNumber: 1001, payInstructions: '',
+  // Put away rather than removed. Deleting a mechanic would cascade their invoices out of the
+  // database, so nothing in the app deletes one.
+  archived: false,
 });
 
 export const blankJob = (date) => ({

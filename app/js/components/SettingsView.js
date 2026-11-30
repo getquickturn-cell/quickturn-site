@@ -44,20 +44,26 @@ export default {
       if (window.confirm(warning)) await store.restoreBackup(file);
     }
 
+    const archivedMechanics = computed(() => store.archivedProfiles());
+
     /**
-     * Removing a mechanic also removes every invoice for them, including sent ones. That is not
-     * recoverable from the cloud, so it asks first.
+     * Archiving keeps everything. This used to be a delete, and `invoices.mechanic_id` is
+     * declared `on delete cascade`, so it took every invoice that mechanic ever had out of the
+     * database with it — including sent ones, for everyone, permanently.
      */
-    function confirmRemove() {
+    function confirmArchive() {
       const p = profile.value;
-      const warning = invoiceCount.value
-        ? `Remove ${p.businessName} and permanently delete ${invoiceCount.value} invoice(s)?`
-        : `Remove ${p.businessName}?`;
-      if (window.confirm(warning)) store.deleteProfile(p.id);
+      const warning = `Archive ${p.businessName}?
+
+`
+        + `Their ${invoiceCount.value} invoice(s) and all their rates are kept, and you can `
+        + 'bring them back from the archive at any time.';
+      if (window.confirm(warning)) store.archiveProfile(p.id);
     }
 
     return {
-      state, profile, smsMatch, invoiceCount, onRestore, confirmRemove,
+      state, profile, smsMatch, invoiceCount, onRestore, confirmArchive, archivedMechanics,
+      restoreProfile: store.restoreProfile,
       touch: store.touchProfile,
       downloadBackup: store.downloadBackup,
       downloadAllCsv: store.downloadAllCsv,
@@ -133,13 +139,25 @@ export default {
         </label>
       </div>
 
-      <div class="card danger">
-        <h2>Remove this mechanic</h2>
+      <div class="card">
+        <h2>Archive this mechanic</h2>
         <p class="note">
-          Deletes {{ profile.businessName }}<template v-if="invoiceCount">
-          and their {{ invoiceCount }} invoice(s)</template>. This cannot be undone.
+          Takes {{ profile.businessName }} out of the picker and keeps everything —
+          <template v-if="invoiceCount">their {{ invoiceCount }} invoice(s), </template>rates and
+          phone numbers all stay, and they can be brought back below.
         </p>
-        <button class="btn warn-btn" @click="confirmRemove">Remove {{ profile.businessName }}</button>
+        <button class="btn" @click="confirmArchive">Archive {{ profile.businessName }}</button>
+      </div>
+
+      <div v-if="archivedMechanics.length" class="card">
+        <h2>Archived mechanics <span class="scope">{{ archivedMechanics.length }}</span></h2>
+        <p class="note">
+          Out of the picker, not gone. Everything they had is intact and comes back with them.
+        </p>
+        <div v-for="m in archivedMechanics" :key="m.id" class="archived-row">
+          <span class="archived-name">{{ m.businessName }}</span>
+          <button class="btn" @click="restoreProfile(m.id)">Bring back</button>
+        </div>
       </div>
 
       <div class="card">
