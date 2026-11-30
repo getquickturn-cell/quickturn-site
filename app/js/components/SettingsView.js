@@ -85,7 +85,7 @@ export default {
           {{ profile.businessName }}
         </button>
         <button class="tab-btn" :class="{ on: tab === 'admin' }" @click="tab = 'admin'">
-          QuickTurn account
+          QuickTurn admin
         </button>
       </nav>
 
@@ -166,19 +166,22 @@ export default {
         <button class="btn" @click="confirmArchive">Archive {{ profile.businessName }}</button>
       </div>
 
-      <div v-if="archivedMechanics.length" class="card">
-        <h2>Archived mechanics <span class="scope">{{ archivedMechanics.length }}</span></h2>
+      </template>
+
+      <template v-else>
+      <div class="card">
+        <h2>Mechanics <span class="scope">{{ archivedMechanics.length }} archived</span></h2>
         <p class="note">
-          Out of the picker, not gone. Everything they had is intact and comes back with them.
+          Archived mechanics are out of the header picker, not gone. Their invoices, rates and
+          phone numbers are all intact and come back with them.
         </p>
+        <p v-if="!archivedMechanics.length" class="note">Nothing archived.</p>
         <div v-for="m in archivedMechanics" :key="m.id" class="archived-row">
           <span class="archived-name">{{ m.businessName }}</span>
           <button class="btn" @click="restoreProfile(m.id)">Bring back</button>
         </div>
       </div>
-      </template>
 
-      <template v-else>
       <div class="card">
         <h2>Export and restore</h2>
         <p class="note">
