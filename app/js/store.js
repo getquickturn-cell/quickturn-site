@@ -191,7 +191,18 @@ export const archivedProfiles = () => state.profiles.filter((p) => p.archived);
  */
 const inFilter = (m) => state.queueFilter === 'all' || m.mechanic_id === state.queueFilter;
 
-export const waitingMessages = () => state.inbox.filter((m) => m.status === 'new' && inFilter(m));
+/**
+ * A text marked used that belongs to no invoice.
+ *
+ * `inbound_messages.invoice_id` is `on delete set null`, so deleting an invoice nulls the link
+ * and leaves the status alone — the text then matched no tab at all and vanished. A failed link
+ * write after saving lands in the same state. Either way it is unfinished work, so it belongs
+ * back in the queue rather than nowhere.
+ */
+const isOrphan = (m) => m.status === 'used' && !m.invoice_id;
+
+export const waitingMessages = () =>
+  state.inbox.filter((m) => (m.status === 'new' || isOrphan(m)) && inFilter(m));
 export const archivedMessages = () => state.inbox.filter((m) => m.status === 'ignored' && inFilter(m));
 export const messagesFor = (invoiceId) =>
   state.inbox.filter((m) => m.status === 'used' && m.invoice_id === invoiceId);
@@ -431,12 +442,34 @@ export function markSent(id) {
   guard('invoice', () => cloud.saveInvoice(inv, profile()));
 }
 
+/**
+ * Delete a draft invoice and return the texts behind it to the queue.
+ *
+ * Only unsent drafts can be deleted, so the job still needs invoicing — the texts are the work,
+ * not the invoice. Leaving them attached to a row that no longer exists is how they disappeared.
+ */
 export function deleteInvoice(id) {
+  const freed = messagesFor(id).map((m) => m.id);
+
   state.invoices = state.invoices.filter((i) => i.id !== id);
   if (state.editingId === id) state.editingId = null;
+
+  // Locally too, so the queue updates without waiting for a round trip.
+  for (const m of state.inbox) {
+    if (freed.includes(m.id)) { m.status = 'new'; m.invoice_id = null; }
+  }
   persist();
-  guard('delete', () => cloud.remove('invoices', id));
-  toast('Invoice deleted');
+
+  guard('delete', async () => {
+    // Free the texts first. If this order were reversed and the second call failed, they would
+    // be left pointing at an invoice that no longer exists.
+    if (freed.length) await cloud.unarchiveMessages(freed);
+    await cloud.remove('invoices', id);
+  }).then(refreshInbox);
+
+  toast(freed.length
+    ? `Invoice deleted — ${freed.length} text${freed.length > 1 ? 's' : ''} back in the queue`
+    : 'Invoice deleted');
 }
 
 /** Mark the Inbox texts that produced this invoice as used, so they leave the queue. */

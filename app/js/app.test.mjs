@@ -653,16 +653,36 @@ test('the inbox splits into waiting, archived, and the texts behind each invoice
   assert.equal(shown.length, store.state.inbox.length, 'every text is reachable from some tab');
 });
 
-test('a used text with no invoice link is still not lost', () => {
-  // Possible if linking failed after a save. It belongs to no invoice, so it must not vanish
-  // silently — assert the gap exists rather than pretending it cannot.
+test('a used text with no invoice goes back to the queue', () => {
+  // It used to match no tab and disappear. Two ways in: a failed link write after saving, and
+  // deleting the invoice, which nulls invoice_id via `on delete set null`.
   fresh();
   store.state.inbox = [{ id: 1, status: 'used', invoice_id: null, body: 'orphan' }];
 
-  assert.deepEqual(store.waitingMessages(), []);
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1],
+    'unfinished work belongs in the queue, not nowhere');
   assert.deepEqual(store.archivedMessages(), []);
-  assert.deepEqual(store.messagesFor(null), [{ id: 1, status: 'used', invoice_id: null, body: 'orphan' }],
-    'reachable only by looking up a null invoice id — a known gap, not a surprise');
+});
+
+test('deleting an invoice puts its texts back in the queue', () => {
+  const p = fresh();
+  store.state.invoices.push({
+    id: 'inv-1', profileId: p.id, number: 1001, status: 'Draft', total: 100,
+    job: { billTo: 'Mountain Freight' },
+  });
+  store.state.inbox = [
+    { id: 1, status: 'used', invoice_id: 'inv-1', mechanic_id: p.id, body: 'starter' },
+    { id: 2, status: 'used', invoice_id: 'inv-1', mechanic_id: p.id, body: 'and the PO' },
+    { id: 3, status: 'used', invoice_id: 'inv-other', mechanic_id: p.id, body: 'another job' },
+  ];
+
+  store.deleteInvoice('inv-1');
+
+  assert.equal(store.state.invoices.length, 0);
+  assert.deepEqual(store.waitingMessages().map((m) => m.id), [1, 2],
+    'the job still needs invoicing — the texts are the work, the invoice was the attempt');
+  assert.deepEqual(store.messagesFor('inv-other').map((m) => m.id), [3],
+    'another invoice keeps its own texts');
 });
 
 test('an invoice is priced by its own mechanic, not the one selected', () => {
