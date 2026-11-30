@@ -485,6 +485,15 @@ input.code {
 
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 
+/* Settings tabs sit above the cards rather than inside one, so they need the card's own
+   background to read as a control strip instead of floating on the page. */
+.settings-tabs {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px;
+}
+
 .tab-btn {
   display: inline-flex;
   align-items: center;

@@ -9,7 +9,7 @@
  * then data that spans every mechanic, then the account itself.
  */
 
-import { computed } from '../../vendor/vue.esm-browser.prod.js';
+import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { normPhone } from '../core.js';
 
@@ -17,6 +17,13 @@ export default {
   setup() {
     const state = store.state;
     const profile = computed(() => store.profile());
+
+    /**
+     * Two unrelated kinds of setting shared one page: what a mechanic charges, and how the team's
+     * own account and data work. Reading top to bottom you went from one mechanic's labour rate
+     * to signing the whole team out, which is why it read as a jumble.
+     */
+    const tab = ref('mechanic');
 
     /**
      * The number `sms-inbound` matches an incoming text against, shown back in the exact form it
@@ -62,7 +69,7 @@ export default {
     }
 
     return {
-      state, profile, smsMatch, invoiceCount, onRestore, confirmArchive, archivedMechanics,
+      state, profile, smsMatch, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
       restoreProfile: store.restoreProfile,
       touch: store.touchProfile,
       downloadBackup: store.downloadBackup,
@@ -73,8 +80,18 @@ export default {
 
   template: `
     <div class="stack">
+      <nav class="tabs settings-tabs">
+        <button class="tab-btn" :class="{ on: tab === 'mechanic' }" @click="tab = 'mechanic'">
+          {{ profile.businessName }}
+        </button>
+        <button class="tab-btn" :class="{ on: tab === 'admin' }" @click="tab = 'admin'">
+          QuickTurn account
+        </button>
+      </nav>
+
+      <template v-if="tab === 'mechanic'">
       <div class="card">
-        <h2>{{ profile.businessName }}</h2>
+        <h2>Business details</h2>
 
         <label>Business name <input v-model="profile.businessName" @input="touch"></label>
         <div class="grid-2">
@@ -159,7 +176,9 @@ export default {
           <button class="btn" @click="restoreProfile(m.id)">Bring back</button>
         </div>
       </div>
+      </template>
 
+      <template v-else>
       <div class="card">
         <h2>Export and restore</h2>
         <p class="note">
@@ -194,6 +213,7 @@ export default {
           <button class="btn" @click="signOut">Sign out</button>
         </div>
       </div>
+      </template>
     </div>
   `,
 };
