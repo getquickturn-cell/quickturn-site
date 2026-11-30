@@ -8,7 +8,8 @@
 import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
-  applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingRequired, num, today,
+  applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingBusiness,
+  missingRequired, num, today,
 } from './core.js';
 
 const STORE_KEY = 'qt_invoice_v1';
@@ -44,6 +45,9 @@ export const state = reactive({
    * what changing it would do.
    */
   queueFilter: 'all',
+
+  /** Which queue tab is open. In the store so deleting an invoice can land you on Invoices. */
+  queueTab: 'waiting',
 
   inbox: [],
   selectedMessages: [],
@@ -137,6 +141,9 @@ export const draftProfile = () =>
 
 export const totals = () => calc(draftProfile(), state.draft);
 export const missing = () => missingRequired(state.draft);
+
+/** The same question asked of the business sending the invoice, not the job on it. */
+export const missingDetails = () => missingBusiness(draftProfile());
 
 /** The invoice being edited, or a preview-only stand-in for an unsaved draft. */
 export const currentInvoice = () => {
@@ -689,6 +696,12 @@ export async function textInvoiceToMechanic(renderPng) {
   const blockers = missing();
   if (blockers.length) {
     state.sendStatus = 'Fill in ' + blockers.join(', ') + ' before sending.';
+    return;
+  }
+
+  const gaps = missingDetails();
+  if (gaps.length) {
+    state.sendStatus = `${p.businessName} is missing ${gaps.join(', ')}. Add it in Settings.`;
     return;
   }
 

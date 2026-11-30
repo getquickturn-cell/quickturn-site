@@ -444,7 +444,13 @@ input.code {
 .row.wrap { flex-wrap: wrap; align-items: center; }
 .row input { margin-top: 0; }
 
-.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+/* align-items:center so a note beside a button sits on its baseline rather than stretching to
+   the button's height. */
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+
+/* Explanatory text shares the row with the button it is about, wrapping inside its own column
+   instead of pushing itself onto a line below. */
+.actions .scope { flex: 1 1 220px; margin-left: 0; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
 .chips li {

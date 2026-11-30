@@ -16,7 +16,6 @@ import { money } from '../core.js';
 export default {
   setup() {
     const state = store.state;
-    const tab = ref('waiting');
     const refreshing = ref(false);
     const openInvoiceTexts = ref(null);
 
@@ -44,7 +43,7 @@ export default {
 
     /** A selection belongs to the tab it was made in; switching tabs starts over. */
     function go(next) {
-      tab.value = next;
+      state.queueTab = next;
       state.selectedMessages = [];
       state.queueError = '';
       openInvoiceTexts.value = null;
@@ -52,7 +51,7 @@ export default {
 
     /** Group the open tab's messages by mechanic — the texts for one job arrive as several. */
     const groups = computed(() => {
-      const source = tab.value === 'archived' ? archived.value : waiting.value;
+      const source = state.queueTab === 'archived' ? archived.value : waiting.value;
       const byKey = new Map();
       for (const m of source) {
         const key = m.mechanic_id || m.from_phone;
@@ -87,7 +86,7 @@ export default {
      * which involves no rates, so there is nothing to keep apart there.
      */
     const locked = (group) =>
-      tab.value === 'waiting' && !!selectedKey.value && group.key !== selectedKey.value;
+      state.queueTab === 'waiting' && !!selectedKey.value && group.key !== selectedKey.value;
 
     const when = (iso) => new Date(iso).toLocaleString([], {
       month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -143,7 +142,7 @@ export default {
     };
 
     return {
-      state, tab, go, groups, invoices, waiting, archived, selectedCount, locked,
+      state, go, groups, invoices, waiting, archived, selectedCount, locked,
       mechanics, setFilter,
       startNewFor: () => store.startNewFor(state.queueFilter),
       refreshing, refresh, when, money, toggle, selectGroup,
@@ -163,14 +162,14 @@ export default {
       <div class="card">
         <div class="card-head">
           <nav class="tabs">
-            <button class="tab-btn" :class="{ on: tab === 'waiting' }" @click="go('waiting')">
+            <button class="tab-btn" :class="{ on: state.queueTab === 'waiting' }" @click="go('waiting')">
               Jobs waiting
               <span v-if="waiting.length" class="count">{{ waiting.length }}</span>
             </button>
-            <button class="tab-btn" :class="{ on: tab === 'invoices' }" @click="go('invoices')">
+            <button class="tab-btn" :class="{ on: state.queueTab === 'invoices' }" @click="go('invoices')">
               Invoices
             </button>
-            <button class="tab-btn" :class="{ on: tab === 'archived' }" @click="go('archived')">
+            <button class="tab-btn" :class="{ on: state.queueTab === 'archived' }" @click="go('archived')">
               Archived
             </button>
           </nav>
@@ -197,9 +196,9 @@ export default {
         <p v-if="!state.signedIn" class="note">Sign in to see texts from mechanics.</p>
 
         <!-- Waiting and Archived both list messages; only the empty state and actions differ. -->
-        <template v-else-if="tab !== 'invoices'">
+        <template v-else-if="state.queueTab !== 'invoices'">
           <p v-if="!groups.length" class="note">
-            <template v-if="tab === 'waiting'">
+            <template v-if="state.queueTab === 'waiting'">
               Nothing waiting. When a mechanic texts (385) 438-8995, the job shows up here.
             </template>
             <template v-else>
@@ -314,7 +313,7 @@ export default {
               {{ selectedCount }} text{{ selectedCount > 1 ? 's' : '' }} selected
             </span>
             <div class="selbar-actions">
-              <template v-if="tab === 'waiting'">
+              <template v-if="state.queueTab === 'waiting'">
                 <button class="btn" @click="ignoreSelected">Not a job</button>
                 <button class="btn primary" :disabled="state.busy === 'draft'"
                         @click="draftFromSelected">

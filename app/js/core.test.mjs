@@ -10,8 +10,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingRequired, money, normPhone, num,
-  today,
+  applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingBusiness, missingRequired,
+  money, normPhone, num, today,
 } from './core.js';
 
 /** The default rates a new mechanic starts with. */
@@ -242,6 +242,33 @@ test('applyDraft() never mutates the job it was given', () => {
   const original = job({ billTo: '' });
   applyDraft(original, { billTo: 'Acme' });
   assert.equal(original.billTo, '', 'the caller decides when to commit the draft');
+});
+
+test('missingBusiness() names what makes an invoice unusable to a customer', () => {
+  // The invoice omits blank profile fields silently, so a half-filled profile produced a bill
+  // with a total and no way to pay it or call about it.
+  assert.deepEqual(missingBusiness(blankProfile('p1')), [
+    "the mechanic's business name",
+    'a phone number or email so the customer can reach them',
+    'how the customer pays',
+  ], 'a brand-new profile is not ready to invoice anyone');
+
+  const ready = {
+    ...blankProfile('p1'),
+    businessName: 'Smith Diesel',
+    phone: '(303) 555-1234',
+    payInstructions: 'Check to Smith Diesel LLC',
+  };
+  assert.deepEqual(missingBusiness(ready), []);
+
+  // Either contact route is enough; both being absent is not.
+  assert.deepEqual(missingBusiness({ ...ready, phone: '', email: 'bud@smithdiesel.com' }), []);
+  assert.deepEqual(missingBusiness({ ...ready, phone: '', email: '' }),
+    ['a phone number or email so the customer can reach them']);
+
+  // The placeholder name counts as missing, not as a business.
+  assert.deepEqual(missingBusiness({ ...ready, businessName: 'New mechanic' }),
+    ["the mechanic's business name"]);
 });
 
 test('csvFor() writes one QuickBooks row per line item', () => {

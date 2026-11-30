@@ -150,6 +150,33 @@ export function missingRequired(job) {
   return missing;
 }
 
+/**
+ * What the mechanic's own profile is missing before their invoice can go to a customer.
+ *
+ * `missingRequired` checks the job; this checks the business sending it. The invoice omits
+ * blank profile fields silently, so a half-filled profile produced a bill with a total on it
+ * and no way to pay it or call about it — and nothing anywhere said so.
+ *
+ * Deliberately not everything: an address is nice, an owner's name is nice. These three are the
+ * ones whose absence makes the invoice fail at its job.
+ */
+export function missingBusiness(profile) {
+  const has = (v) => !!String(v || '').trim();
+  const missing = [];
+
+  // "New mechanic" is the placeholder a profile starts with, not a business.
+  if (!has(profile.businessName) || profile.businessName === 'New mechanic') {
+    missing.push("the mechanic's business name");
+  }
+  if (!has(profile.phone) && !has(profile.email)) {
+    missing.push('a phone number or email so the customer can reach them');
+  }
+  if (!has(profile.payInstructions)) {
+    missing.push('how the customer pays');
+  }
+  return missing;
+}
+
 /** QuickBooks-importable CSV, one row per invoice line. */
 export function csvFor(invoices, profileFor) {
   const head = ['InvoiceNo', 'Customer', 'InvoiceDate', 'DueDate', 'Terms', 'Memo',

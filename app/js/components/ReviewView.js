@@ -30,6 +30,7 @@ export default {
     const profile = computed(() => store.draftProfile());
     const totals = computed(() => calc(profile.value, state.draft));
     const missing = computed(() => store.missing());
+    const missingDetails = computed(() => store.missingDetails());
     const invoiceNumber = computed(() => store.currentInvoice().number);
 
     /** A charge's own amount, so each row can show what it contributes. */
@@ -60,11 +61,13 @@ export default {
       if (!window.confirm(`Delete draft invoice #${deletable.value.number}?`)) return;
       store.deleteInvoice(deletable.value.id);
       store.startNew();
+      // Back to the list it came from, not the queue — that is where you were.
+      state.queueTab = 'invoices';
       state.view = 'jobs';
     }
 
     return {
-      state, notes, showTruck, profile, totals, missing, invoiceNumber, partAmount, hasContext,
+      state, notes, showTruck, profile, totals, missing, missingDetails, invoiceNumber, partAmount, hasContext,
       money, num, onPhotos, deletable, discard,
       draftWithAI: () => store.draftWithAI(notes.value),
       persist: store.persist,
@@ -91,6 +94,11 @@ export default {
 
         <p v-if="missing.length" class="note warn">
           <b>Needs before sending:</b> {{ missing.join(', ') }}
+        </p>
+
+        <p v-if="missingDetails.length" class="note warn">
+          <b>{{ profile.businessName }} is missing</b> {{ missingDetails.join(', ') }}.
+          Add it in Settings — without it the customer gets a bill they cannot pay.
         </p>
 
         <div v-if="state.questions.length" class="note ask">
@@ -254,7 +262,7 @@ export default {
       <div class="card">
         <div class="actions">
           <button class="btn primary big"
-                  :disabled="missing.length > 0 || state.busy === 'send'"
+                  :disabled="missing.length > 0 || missingDetails.length > 0 || state.busy === 'send'"
                   @click="textInvoice">
             {{ state.busy === 'send' ? 'Sending…' : 'Text invoice to mechanic' }}
           </button>
@@ -267,8 +275,8 @@ export default {
            :class="state.sendStatus.startsWith('Texted') ? 'ok' : 'warn'">
           {{ state.sendStatus }}
         </p>
-        <p v-else-if="missing.length" class="note">
-          Sending is off until the invoice has {{ missing.join(', ') }}.
+        <p v-else-if="missing.length || missingDetails.length" class="note">
+          Sending is off until the gaps above are filled in.
         </p>
         <p v-else class="note">
           Goes to {{ profile.textFrom || profile.phone || 'the mechanic' }} as an image they forward
