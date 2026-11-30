@@ -163,7 +163,6 @@ export default {
             </button>
             <button class="tab-btn" :class="{ on: tab === 'archived' }" @click="go('archived')">
               Archived
-              <span v-if="archived.length" class="count quiet">{{ archived.length }}</span>
             </button>
           </nav>
 

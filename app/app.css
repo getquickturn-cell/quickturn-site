@@ -517,11 +517,6 @@ input.code {
 .tab-btn.on { background: var(--accent); color: var(--accent-ink); }
 .tab-btn.on:hover { background: var(--accent); color: var(--accent-ink); }
 
-/* The waiting count is red because it is work owed. The archive's is not — nothing there is
-   owed to anyone, it is just a number of things kept. */
-.count.quiet { background: #e5e7eb; color: var(--muted); }
-.tab-btn.on .count.quiet { background: rgb(255 255 255 / 0.25); color: var(--accent-ink); }
-
 /* Fixed width so swapping the label for the spinner does not shift the heading beside it. */
 .refresh { min-width: 62px; display: inline-flex; justify-content: center; }
 
