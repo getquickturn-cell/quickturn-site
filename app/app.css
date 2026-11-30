@@ -417,6 +417,11 @@ input.code {
 }
 .btn.x:hover { color: var(--danger); border-color: var(--danger); }
 
+/* Filled grey rather than outlined: it sits next to the count as a plain way out of a
+   selection, and should not compete with the actions on the other side of the bar. */
+.btn.grey { background: #e5e7eb; border-color: #e5e7eb; color: var(--ink); }
+.btn.grey:hover { background: #d7dade; border-color: #d7dade; }
+
 .btn.warn-btn { border-color: #fca5a5; color: var(--danger); }
 
 /* A file input is unstylable, so the label is the button and the input is hidden inside it. */
@@ -615,7 +620,7 @@ input.code {
 @media (max-width: 480px) {
   /* On a narrow screen the count would push the buttons onto their own cramped line, so it
      takes the full width and the buttons spread underneath it. */
-  .selbar-count { flex: 1 1 100%; }
+  .selbar-count { flex: 1 1 auto; }
   .selbar-actions { margin-left: 0; width: 100%; }
   .selbar-actions .btn { flex: 1 1 auto; }
 }

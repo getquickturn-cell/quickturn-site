@@ -280,9 +280,9 @@ export default {
       <Transition name="rise">
         <div v-if="selectedCount" class="selbar">
           <div class="selbar-inner">
+            <button class="btn grey" @click="clearSelection">Clear</button>
             <span class="selbar-count">
               {{ selectedCount }} text{{ selectedCount > 1 ? 's' : '' }} selected
-              <button class="btn link" @click="clearSelection">Clear</button>
             </span>
             <div class="selbar-actions">
               <template v-if="tab === 'waiting'">
