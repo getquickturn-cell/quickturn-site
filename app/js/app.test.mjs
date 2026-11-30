@@ -625,6 +625,43 @@ test('a used text with no invoice link is still not lost', () => {
     'reachable only by looking up a null invoice id — a known gap, not a surprise');
 });
 
+test('an invoice is priced by its own mechanic, not the one selected', () => {
+  // The header picker and the open invoice can disagree — the queue spans every mechanic, and
+  // drafting switches to whoever sent the texts. Pricing off the picker meant an invoice could
+  // be repriced at another business's rates with nothing on screen saying so.
+  const first = fresh();
+  first.laborRate = 100;
+  store.addProfile();
+  const second = store.profile();
+  second.businessName = 'Vega Mobile Repair';
+  second.laborRate = 200;
+
+  // An invoice belonging to the first mechanic, opened while the second is selected.
+  store.state.currentId = second.id;
+  store.state.invoices.push({
+    id: 'inv-1', profileId: first.id, number: 1001, status: 'Draft', total: 0,
+    job: { billTo: 'Mountain Freight', work: 'Starter', laborHours: 2, date: '2026-11-29', parts: [], extras: [] },
+  });
+
+  store.openInvoice('inv-1');
+
+  assert.equal(store.draftProfile().id, first.id, 'the invoice keeps its own mechanic');
+  assert.equal(store.totals().total, 200,
+    "2 hr at the first mechanic's $100/hr, not the second's $200/hr");
+  assert.equal(store.state.currentId, first.id, 'the header follows, so it cannot contradict the screen');
+});
+
+test('a blank invoice bills as the selected mechanic', () => {
+  // Nothing sent it, so there is no sender to inherit from; the picker is the only answer.
+  const first = fresh();
+  store.addProfile();
+  const second = store.profile();
+
+  store.startNew();
+  assert.equal(store.draftProfile().id, second.id);
+  assert.notEqual(second.id, first.id);
+});
+
 test('an offline store never calls the cloud', async () => {
   // `configured` is false under the stub, so every guarded action must be a no-op rather than
   // throwing on a missing Supabase URL.

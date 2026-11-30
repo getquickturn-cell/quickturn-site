@@ -26,6 +26,15 @@ export const state = reactive({
   invoices: [],
   draft: blankJob(),
   editingId: null,
+  /**
+   * The mechanic the open invoice belongs to.
+   *
+   * Separate from `currentId` on purpose. An invoice is priced by whoever sent the texts behind
+   * it, and that must not depend on what the header picker happens to be showing — those two
+   * can disagree, and when they did the invoice was repriced at another business's rates with
+   * nothing on screen to say so.
+   */
+  draftProfileId: null,
 
   inbox: [],
   selectedMessages: [],
@@ -67,6 +76,7 @@ function load() {
     state.currentId = saved.currentId;
     state.draft = { ...blankJob(), ...(saved.draft || {}) };
     state.editingId = saved.editingId || null;
+    state.draftProfileId = saved.draftProfileId || saved.currentId;
   } else {
     state.profiles = [blankProfile(uid())];
     state.currentId = state.profiles[0].id;
@@ -74,6 +84,7 @@ function load() {
     // after load() every field of `state` is defined by load() and nothing else.
     state.draft = blankJob(today());
     state.editingId = null;
+    state.draftProfileId = state.currentId;
   }
 
   // Never open on an archived mechanic: a sync from another browser can archive the one this
@@ -95,7 +106,7 @@ export function persist() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       profiles: state.profiles, invoices: state.invoices, currentId: state.currentId,
-      draft: state.draft, editingId: state.editingId,
+      draft: state.draft, editingId: state.editingId, draftProfileId: state.draftProfileId,
     }));
   } catch {
     toast('Could not save in this browser. Download a backup to keep your work.');
@@ -108,7 +119,14 @@ export function persist() {
 
 export const profile = () =>
   state.profiles.find((p) => p.id === state.currentId) || activeProfiles()[0] || state.profiles[0];
-export const totals = () => calc(profile(), state.draft);
+/**
+ * The mechanic this invoice bills as. Falls back to the selected one for a draft started from
+ * scratch, which has no sender to inherit from.
+ */
+export const draftProfile = () =>
+  state.profiles.find((p) => p.id === state.draftProfileId) || profile();
+
+export const totals = () => calc(draftProfile(), state.draft);
 export const missing = () => missingRequired(state.draft);
 
 /** The invoice being edited, or a preview-only stand-in for an unsaved draft. */
@@ -116,7 +134,7 @@ export const currentInvoice = () => {
   const saved = state.editingId && state.invoices.find((i) => i.id === state.editingId);
   if (saved) return saved;
   return {
-    id: 'draft', profileId: state.currentId, number: nextNumber(),
+    id: 'draft', profileId: draftProfile().id, number: nextNumber(),
     job: state.draft, status: 'Draft', total: totals().total,
   };
 };
@@ -129,7 +147,7 @@ export const currentInvoice = () => {
  * the next save reused a number that was already on a customer's invoice.
  */
 export function nextNumber() {
-  const p = profile();
+  const p = draftProfile();
   const used = state.invoices
     .filter((i) => i.profileId === p.id)
     .map((i) => num(i.number));
@@ -305,6 +323,7 @@ export function signOut() {
 /** Start a blank invoice. Clears the AI context so the next draft does not reuse old texts. */
 export function startNew() {
   state.draft = blankJob(today());
+  state.draftProfileId = state.currentId;
   state.editingId = null;
   state.photos = [];
   state.questions = [];
@@ -320,6 +339,10 @@ export function openInvoice(id) {
   if (!inv) return;
   state.editingId = id;
   state.draft = { ...blankJob(), ...inv.job };
+  // The invoice carries its own mechanic. Opening one must not reprice it at whoever happens
+  // to be selected, and the header follows so it never contradicts what is on screen.
+  state.draftProfileId = inv.profileId;
+  if (state.profiles.some((p) => p.id === inv.profileId)) state.currentId = inv.profileId;
   state.questions = [];
   state.photos = [];
   state.sendStatus = '';
@@ -334,7 +357,7 @@ export function openInvoice(id) {
  * the counter, and the counter then moves past it.
  */
 export function saveInvoice() {
-  const p = profile();
+  const p = draftProfile();
   const t = totals();
   let inv;
 
@@ -568,6 +591,7 @@ export async function draftFromSelected() {
   // A job started from the queue is always a new job, never merged into whatever was left on
   // screen — applyDraft only fills blanks, so leftovers from a previous job would survive.
   state.currentId = mechanicId;
+  state.draftProfileId = mechanicId;
   state.draft = blankJob(today());
   state.editingId = null;
   state.draftMessageIds = messages.map((m) => m.id);
@@ -620,7 +644,7 @@ const slug = (s) => String(s || 'quickturn').toLowerCase().replace(/[^a-z0-9]+/g
  * relationship, and not holding it keeps QuickTurn out of the consent chain for A2P.
  */
 export async function textInvoiceToMechanic(renderPng) {
-  const p = profile();
+  const p = draftProfile();
   const to = p.textFrom || p.phone;
   if (!to) {
     state.sendStatus = 'Add this mechanic’s cell number in Settings first.';
@@ -658,7 +682,7 @@ export async function textInvoiceToMechanic(renderPng) {
 
 /** Download the QuickBooks CSV for this one invoice. */
 export function downloadCsv() {
-  const p = profile();
+  const p = draftProfile();
   const inv = currentInvoice();
   download(`${slug(p.businessName)}_invoice_${inv.number}_quickbooks.csv`,
     csvFor([inv], () => p), 'text/csv');

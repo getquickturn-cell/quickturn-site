@@ -14,7 +14,9 @@ import { calc, money, num } from '../core.js';
 export default {
   setup() {
     const state = store.state;
-    const profile = computed(() => store.profile());
+    // The document bills as the invoice's own mechanic, same rule as the review screen it
+    // sits inside. Settings is the only place that follows the header picker instead.
+    const profile = computed(() => store.draftProfile());
     const invoice = computed(() => store.currentInvoice());
     const totals = computed(() => calc(profile.value, state.draft));
 

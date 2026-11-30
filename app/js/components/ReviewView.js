@@ -25,7 +25,9 @@ export default {
     const notes = ref('');
     const showTruck = ref(false);
 
-    const profile = computed(() => store.profile());
+    // The mechanic this invoice bills as, which is whoever sent the texts behind it -- not
+    // whoever the header picker is showing.
+    const profile = computed(() => store.draftProfile());
     const totals = computed(() => calc(profile.value, state.draft));
     const missing = computed(() => store.missing());
     const invoiceNumber = computed(() => store.currentInvoice().number);
