@@ -158,41 +158,48 @@ test('normPhone() produces the E.164 form Twilio sends', () => {
 
 test('missingRequired() names what blocks sending, in plain language', () => {
   assert.deepEqual(missingRequired(blankJob('2026-11-19')),
-    ['who to bill', 'what was done', 'labor hours or a flat charge']);
+    ['who to bill', 'what was done', 'labor hours or a flat charge',
+      'a PO number, or the no-PO box ticked']);
 
   assert.deepEqual(missingRequired(job({
-    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2,
+    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2, po: 'PO-88',
   })), []);
 
   assert.deepEqual(missingRequired(job({
-    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2,
+    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2, po: 'PO-88',
     parts: [{ desc: 'Starter', qty: 1, cost: 0 }],
   })), ['a cost for every part']);
 
   assert.deepEqual(missingRequired(job({
-    billTo: '   ', work: 'Replaced starter', laborHours: 2,
+    billTo: '   ', work: 'Replaced starter', laborHours: 2, po: 'PO-88',
   })), ['who to bill'], 'whitespace is not a customer name');
 });
 
-test('missingRequired() does not demand a PO number', () => {
-  // DIVERGES FROM THE SPEC, which lists PO as required. Plenty of owner-operators have no PO,
-  // and blocking on it would stall every invoice they send. Flagged to the team to settle.
-  assert.deepEqual(missingRequired(job({
-    billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2, po: '',
-  })), []);
+test('the PO blocks on silence, not on absence', () => {
+  // The spec lists PO as required; MVP 3 allows "don't know" for it. Both hold if what is
+  // required is an answer rather than a number — a fleet will not pay without their PO, and an
+  // owner-operator often has none at all.
+  const job88 = { billTo: 'Mountain Freight', work: 'Replaced starter', laborHours: 2 };
+
+  assert.deepEqual(missingRequired(job({ ...job88 })),
+    ['a PO number, or the no-PO box ticked'], 'nobody has said either way');
+
+  assert.deepEqual(missingRequired(job({ ...job88, po: 'PO-5531' })), []);
+  assert.deepEqual(missingRequired(job({ ...job88, noPo: true })), [],
+    'the mechanic saying there is none is an answer');
 });
 
 test('a flat-priced job with no hours is complete', () => {
   // The spec says "labor hours OR a flat price". Demanding hours would block every invoice a
   // mechanic bills as one agreed figure.
   assert.deepEqual(missingRequired(job({
-    billTo: 'Mountain Freight', work: 'Mobile PM service', laborHours: '',
+    billTo: 'Mountain Freight', work: 'Mobile PM service', laborHours: '', noPo: true,
     extras: [{ desc: 'Agreed flat rate', amount: 450 }],
   })), []);
 
   // An empty extras row is not a flat price.
   assert.deepEqual(missingRequired(job({
-    billTo: 'Mountain Freight', work: 'Mobile PM service', laborHours: '',
+    billTo: 'Mountain Freight', work: 'Mobile PM service', laborHours: '', noPo: true,
     extras: [{ desc: '', amount: '' }],
   })), ['labor hours or a flat charge']);
 });

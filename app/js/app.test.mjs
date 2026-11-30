@@ -275,11 +275,14 @@ test("another mechanic's invoices do not affect this one's numbering", () => {
 
 test('missing() names what blocks sending and clears as fields are filled', () => {
   fresh();
-  assert.deepEqual(store.missing(), ['who to bill', 'what was done', 'labor hours or a flat charge']);
+  assert.deepEqual(store.missing(),
+    ['who to bill', 'what was done', 'labor hours or a flat charge',
+      'a PO number, or the no-PO box ticked']);
 
   store.state.draft.billTo = 'Mountain Freight';
   store.state.draft.work = 'Replaced starter';
   store.state.draft.laborHours = '2.5';
+  store.state.draft.noPo = true;
   assert.deepEqual(store.missing(), []);
 });
 

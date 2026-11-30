@@ -151,8 +151,13 @@ export default {
             <input v-model="state.draft.date" type="date" :class="{ gap: needs('job date') }"
                    @input="persist">
           </label>
-          <label>PO number <span class="opt">optional</span>
-            <input v-model="state.draft.po" @input="persist">
+          <label>PO number
+            <input v-model="state.draft.po" :disabled="state.draft.noPo"
+                   :class="{ gap: needs('a PO number, or the no-PO box ticked') }" @input="persist">
+            <label class="check sub-check">
+              <input type="checkbox" v-model="state.draft.noPo" @change="persist">
+              This job has no PO
+            </label>
           </label>
         </div>
 

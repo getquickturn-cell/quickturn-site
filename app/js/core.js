@@ -51,7 +51,10 @@ export const blankProfile = (id) => ({
 });
 
 export const blankJob = (date) => ({
-  date: date || today(), po: '', billTo: '', billContact: '', billAddress: '', unit: '',
+  // `noPo` is the mechanic saying this job has none, which is different from nobody having
+  // looked yet. The spec requires a PO; MVP 3 allows "don't know" for it. Both hold if what
+  // is required is an answer rather than a number.
+  date: date || today(), po: '', noPo: false, billTo: '', billContact: '', billAddress: '', unit: '',
   vehicle: '', vin: '', mileage: '', work: '', laborHours: '', driveHours: '', roadCall: false,
   includeSupplies: true, note: '', parts: [], extras: [],
 });
@@ -141,6 +144,11 @@ export function missingRequired(job) {
   if (!num(job.laborHours) && !flatCharge) missing.push('labor hours or a flat charge');
 
   if (!String(job.date || '').trim()) missing.push('job date');
+
+  // Fleet customers routinely will not pay an invoice without their PO on it, and an owner
+  // operator often has none at all. So this blocks on silence, not on absence.
+  if (!String(job.po || '').trim() && !job.noPo) missing.push('a PO number, or the no-PO box ticked');
+
   for (const part of (job.parts || [])) {
     if (String(part.desc || '').trim() && !num(part.cost)) {
       missing.push('a cost for every part');

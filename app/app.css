@@ -378,6 +378,10 @@ input.code {
   font-weight: 600;
 }
 .check input { width: 22px; height: 22px; margin: 0; flex: none; }
+
+/* A checkbox that qualifies the field above it rather than standing on its own. */
+.check.sub-check { margin-top: 8px; font-weight: 400; font-size: 14px; color: var(--muted); }
+.check.sub-check input { width: 18px; height: 18px; }
 .check .charge-math { margin-left: auto; }
 
 /* ---------- Buttons ---------- */
