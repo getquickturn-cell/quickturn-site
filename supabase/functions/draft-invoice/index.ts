@@ -342,6 +342,9 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
   const key = secret("RESEND_API_KEY", "Resend API key");
   if (!key) return json({ error: "Emailing isn't set up yet (RESEND_API_KEY is missing)." }, 500);
   const from = secret("INVOICE_FROM_EMAIL", "Invoice from email") || "QuickTurn <invoices@getquickturn.com>";
+  // Where a reply lands. The from address is a sending identity and usually has no mailbox
+  // behind it, so without this a mechanic answering their invoice email reaches nobody.
+  const replyTo = secret("INVOICE_REPLY_TO", "Invoice reply to");
 
   const number = String(body.number ?? "").replace(/[^\w-]/g, "") || "draft";
   const base = `invoice-${number}`;
@@ -373,7 +376,10 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
   const r = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to: [to], subject, text: lines.join("\n"), attachments }),
+    body: JSON.stringify({
+      from, to: [to], subject, text: lines.join("\n"), attachments,
+      ...(replyTo ? { reply_to: replyTo } : {}),
+    }),
   });
 
   const detail = await r.json().catch(() => ({}));
