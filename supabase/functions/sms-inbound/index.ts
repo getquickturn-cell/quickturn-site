@@ -76,8 +76,8 @@ Deno.serve(async (req) => {
     // Any of the mechanic's three numbers. Equality on each rather than an array contains:
     // this match decides whether a real job is recognised or answered with "we don't know this
     // number", so it uses the simplest query that can be verified by reading it.
-    const n = encodeURIComponent(from);
-    const match = `or=(sms_phone.eq.${n},sms_phone2.eq.${n},sms_phone3.eq.${n})`;
+    const enc = encodeURIComponent(from);
+    const match = `or=(sms_phone.eq.${enc},sms_phone2.eq.${enc},sms_phone3.eq.${enc})`;
     const m = await fetch(`${supaUrl}/rest/v1/mechanics?select=id&${match}&limit=1`, { headers });
     const mech = m.ok ? (await m.json())[0] : null;
 
