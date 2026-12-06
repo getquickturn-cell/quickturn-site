@@ -43,6 +43,7 @@ export default {
 
     /** A charge's own amount, so each row can show what it contributes. */
     const partAmount = (part) => {
+      if (part.customerSupplied) return 0;
       const each = Math.round(num(part.cost) * (1 + num(profile.value.partsMarkup) / 100) * 100) / 100;
       return Math.round((num(part.qty) || 1) * each * 100) / 100;
     };
@@ -270,9 +271,16 @@ export default {
           <input v-model="part.desc" class="part-desc" placeholder="Starter, remanufactured" @input="touchDraft">
           <input v-model="part.qty" class="part-qty" inputmode="decimal" placeholder="1" @input="touchDraft">
           <input v-model="part.cost" class="part-cost" inputmode="decimal" placeholder="cost"
-                 :class="{ gap: part.desc && !num(part.cost) }" @input="touchDraft">
+                 :disabled="part.customerSupplied"
+                 :class="{ gap: part.desc && !part.customerSupplied && !num(part.cost) }"
+                 @input="touchDraft">
           <span class="part-amt">{{ money(partAmount(part)) }}</span>
           <button class="btn x" @click="removePart(i)">×</button>
+
+          <label class="check sub-check part-supplied">
+            <input type="checkbox" v-model="part.customerSupplied" @change="touchDraft">
+            Customer supplied this — list it, don't bill it
+          </label>
         </div>
 
         <button class="btn" @click="addPart">+ Add part</button>

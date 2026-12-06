@@ -107,6 +107,20 @@ export function calc(p, j) {
   for (const part of (j.parts || [])) {
     if (!part.desc && !num(part.cost)) continue;
     const qty = num(part.qty) || 1;
+
+    // A part the customer bought themselves is listed but not billed: they already paid for it,
+    // and charging again -- which is what happened before this existed -- is the kind of error
+    // that costs a customer rather than a few dollars. It is kept on the invoice at zero so the
+    // work is fully recorded: a fleet's maintenance history wants to know a starter went in.
+    // No markup and no tax either, since the mechanic never bought it to resell.
+    if (part.customerSupplied) {
+      lines.push({
+        tag: 'PARTS', kind: 'Parts', desc: (part.desc || 'Part') + ' \u2014 customer supplied',
+        qty, unit: '', rate: 0, amount: 0, taxable: false,
+      });
+      continue;
+    }
+
     const each = cents(num(part.cost) * markup);
     const amount = cents(qty * each);
     partsTotal = cents(partsTotal + amount);
@@ -178,6 +192,8 @@ export function missingRequired(job) {
   if (!String(job.po || '').trim() && !job.noPo) missing.push('a PO number, or the no-PO box ticked');
 
   for (const part of (job.parts || [])) {
+    // A customer-supplied part has no cost by definition, so it is not a missing one.
+    if (part.customerSupplied) continue;
     if (String(part.desc || '').trim() && !num(part.cost)) {
       missing.push('a cost for every part');
       break;
@@ -287,7 +303,12 @@ export function applyDraft(job, draft) {
   if (draft && Array.isArray(draft.parts) && !(next.parts || []).length) {
     next.parts = draft.parts
       .filter((p) => String(p.desc || '').trim() || num(p.cost))
-      .map((p) => ({ desc: String(p.desc || '').trim(), qty: num(p.qty) || 1, cost: num(p.cost) }));
+      .map((p) => ({
+        desc: String(p.desc || '').trim(),
+        qty: num(p.qty) || 1,
+        cost: num(p.cost),
+        customerSupplied: !!p.customerSupplied,
+      }));
   }
   if (draft && Array.isArray(draft.extras) && !(next.extras || []).length) {
     next.extras = draft.extras

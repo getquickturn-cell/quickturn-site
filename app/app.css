@@ -688,6 +688,9 @@ input.code { max-width: 300px; }
 .part-cost { flex: 0 0 90px; text-align: right; }
 .part-amt { flex: 0 0 82px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 
+/* Takes the whole width under its part row rather than competing with the four fields above. */
+.part-supplied { flex: 1 1 100%; margin-top: 2px; }
+
 @media (max-width: 520px) {
   .part { flex-wrap: wrap; }
   .part-desc { flex: 1 1 100%; }

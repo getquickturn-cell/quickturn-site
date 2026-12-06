@@ -604,7 +604,10 @@ export function deleteInvoice(id) {
 // Line-item editing
 // ---------------------------------------------------------------------------
 
-export const addPart = () => { state.draft.parts.push({ desc: '', qty: 1, cost: '' }); persist(); };
+export const addPart = () => {
+  state.draft.parts.push({ desc: '', qty: 1, cost: '', customerSupplied: false });
+  persist();
+};
 export const removePart = (i) => { state.draft.parts.splice(i, 1); persist(); };
 export const addExtra = () => { state.draft.extras.push({ desc: '', amount: '' }); persist(); };
 export const removeExtra = (i) => { state.draft.extras.splice(i, 1); persist(); };

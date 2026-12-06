@@ -55,9 +55,10 @@ const SCHEMA = {
         properties: {
           desc: { type: "string" },
           qty: { type: "number" },
-          cost: { type: "number", description: "What the mechanic paid per item, before markup" },
+          cost: { type: "number", description: "What the mechanic paid per item, before markup. 0 when the customer supplied it" },
+          customerSupplied: { type: "boolean", description: "True when the customer bought or brought this part themselves" },
         },
-        required: ["desc", "qty", "cost"],
+        required: ["desc", "qty", "cost", "customerSupplied"],
         additionalProperties: false,
       },
     },
@@ -93,6 +94,10 @@ Rules:
   part costing 30, not a sentence; "charged him 150 for the road call" sets roadCall and, if
   the fee differs from his usual, an extra. A price left in "work" is never billed.
 - If a price covers several items ("3 gallons of coolant, $72"), divide it so "cost" is per item.
+- Set "customerSupplied" true for a part the customer bought or brought themselves ("he had the
+  starter", "customer supplied the filter"), and leave its cost 0 -- they already paid for it.
+  If parts are mentioned and the notes do not say who bought them, assume the mechanic did and
+  ask in "questions".
 - Convert minutes to hours (40 min = 0.67).
 - If something is missing or unclear, leave it empty or 0 and add a short question to "questions".
 - Write "work" in plain, professional language a fleet manager would accept.

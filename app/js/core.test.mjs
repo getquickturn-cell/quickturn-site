@@ -118,6 +118,72 @@ test('a part with no description still bills if it has a cost', () => {
   assert.equal(t.lines[0].amount, 50);
 });
 
+test('a customer-supplied part is listed but not billed', () => {
+  // Before this, a customer who bought their own starter was billed for it anyway -- an error
+  // that costs a relationship rather than a few dollars.
+  const t = calc(RATES, job({
+    laborHours: 2,
+    parts: [{ desc: 'Starter, remanufactured', qty: 1, cost: 0, customerSupplied: true }],
+  }));
+
+  const starter = t.lines.find((l) => l.tag === 'PARTS');
+  assert.equal(starter.desc, 'Starter, remanufactured \u2014 customer supplied',
+    'it stays on the invoice so the work is recorded');
+  assert.equal(starter.amount, 0);
+  assert.equal(starter.rate, 0, 'no markup on a part the mechanic never bought');
+  assert.equal(starter.taxable, false, 'and nothing to tax, since it was not resold');
+
+  assert.equal(t.partsTotal, 0);
+  assert.equal(t.tax, 0);
+  assert.equal(t.total, 250, 'the labor, and only the labor');
+});
+
+test('one job can mix supplied and purchased parts', () => {
+  // The common real case: the customer brought the big part, the mechanic supplied the rest.
+  const t = calc(RATES, job({
+    laborHours: 1,
+    parts: [
+      { desc: 'Starter', qty: 1, cost: 0, customerSupplied: true },
+      { desc: 'Gasket', qty: 1, cost: 20 },
+    ],
+  }));
+
+  assert.deepEqual(t.lines.map((l) => l.amount), [125, 0, 25]);
+  assert.equal(t.partsTotal, 25, 'only the part he actually bought');
+  assert.equal(t.tax, 1.81, '25.00 at 7.25%');
+  assert.equal(t.total, 151.81);
+});
+
+test('a customer-supplied part does not count as a missing cost', () => {
+  // It has no cost by definition. Treating that as an omission would block every invoice with
+  // one on it -- and "who paid" is deliberately not a required answer.
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Fitted the starter', laborHours: 2, po: 'PO-88',
+    parts: [{ desc: 'Starter', qty: 1, cost: 0, customerSupplied: true }],
+  })), []);
+
+  // A part the mechanic bought still needs its cost.
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Fitted the starter', laborHours: 2, po: 'PO-88',
+    parts: [{ desc: 'Starter', qty: 1, cost: 0 }],
+  })), ['a cost for every part']);
+});
+
+test('a customer-supplied part reaches the CSV at zero', () => {
+  const csv = csvFor([{
+    number: 1001,
+    job: job({
+      billTo: 'Mountain Freight', work: 'Fitted the starter', laborHours: 1,
+      parts: [{ desc: 'Starter', qty: 1, cost: 0, customerSupplied: true }],
+    }),
+  }], () => RATES);
+
+  const row = csv.split('\r\n').find((r) => r.includes('customer supplied'));
+  assert.ok(row, 'the line is in the books too, not only on the invoice');
+  assert.ok(row.includes('"0.00"'));
+  assert.ok(row.includes('"N"'), 'not taxable');
+});
+
 test('shop supplies bill only when the profile charges them', () => {
   const noFee = calc(RATES, job({ laborHours: 1, includeSupplies: true }));
   assert.equal(noFee.lines.length, 1, 'default profile has a $0 supplies fee, so no line');
@@ -272,7 +338,8 @@ test("applyDraft() fills blanks but never overwrites the mechanic's own edits", 
 test('applyDraft() leaves an existing parts list alone', () => {
   const edited = job({ parts: [{ desc: 'Starter', qty: 1, cost: 612 }] });
   const { job: next } = applyDraft(edited, { parts: [{ desc: 'Alternator', qty: 1, cost: 400 }] });
-  assert.deepEqual(next.parts, [{ desc: 'Starter', qty: 1, cost: 612 }]);
+  assert.deepEqual(next.parts, [{ desc: 'Starter', qty: 1, cost: 612 }],
+    'untouched, so it keeps exactly the shape it had');
 });
 
 test('applyDraft() drops the empty rows strict tool use forces the model to send', () => {
@@ -280,7 +347,7 @@ test('applyDraft() drops the empty rows strict tool use forces the model to send
     parts: [{ desc: 'Starter', qty: '1', cost: '612' }, { desc: '', qty: '', cost: '' }],
     extras: [{ desc: '', amount: '' }],
   });
-  assert.deepEqual(next.parts, [{ desc: 'Starter', qty: 1, cost: 612 }]);
+  assert.deepEqual(next.parts, [{ desc: 'Starter', qty: 1, cost: 612, customerSupplied: false }]);
   assert.deepEqual(next.extras, []);
 });
 
