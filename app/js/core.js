@@ -135,6 +135,26 @@ export function calc(p, j) {
 }
 
 /**
+ * Money written into prose instead of billed as a line.
+ *
+ * The drafting prompt tells the model to turn every amount into a part or a charge, but a prompt
+ * is a request, not a guarantee -- and this failure is invisible by design: "Replaced the filter,
+ * $30 in oil" reads like a finished invoice and silently bills nothing for the oil.
+ *
+ * Only `$` and the word dollars count. A bare "150" is genuinely ambiguous next to hours, PO
+ * numbers, mileage and unit numbers, and a check that cries wolf gets ignored -- which would
+ * cost more than the few it catches.
+ */
+export function pricesInProse(job) {
+  const text = [job.work, job.note].map((v) => String(v || '')).join('\n');
+  const found = [
+    ...text.matchAll(/\$\s?\d[\d,]*(?:\.\d{1,2})?/g),
+    ...text.matchAll(/\b\d[\d,]*(?:\.\d{1,2})?\s*(?:dollars?|bucks)\b/gi),
+  ].map((m) => m[0].trim());
+  return [...new Set(found)];
+}
+
+/**
  * Fields an invoice cannot be sent without, as plain-language labels for the review screen.
  *
  * Note what this is not: the AI's `questions` are things it would like confirmed. This is the
@@ -163,6 +183,13 @@ export function missingRequired(job) {
       break;
     }
   }
+
+  // A price sitting in the work description is money nobody is charged for.
+  const stranded = pricesInProse(job);
+  if (stranded.length) {
+    missing.push(`${stranded.join(' and ')} moved out of the description into a part or a charge`);
+  }
+
   return missing;
 }
 

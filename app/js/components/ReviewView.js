@@ -13,7 +13,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { calc, money, num } from '../core.js';
+import { calc, money, num, pricesInProse } from '../core.js';
 import { renderInvoicePng } from '../render-invoice.js';
 import InvoicePaper from './InvoicePaper.js';
 
@@ -35,6 +35,10 @@ export default {
 
     /** Which of the banner's gaps this field is. Lets the form show where, not only what. */
     const needs = (label) => missing.value.includes(label);
+
+    // The stranded-price gap carries the amount in its label, so it cannot be matched by name.
+    // The work box is where that money is sitting, so that is the box to mark.
+    const priceInWork = computed(() => pricesInProse(state.draft).length > 0);
     const invoiceNumber = computed(() => store.currentInvoice().number);
 
     /** A charge's own amount, so each row can show what it contributes. */
@@ -79,7 +83,7 @@ export default {
 
     return {
       state, notes, showTruck, showDrafting, draftingOpen, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
-      money, num, onPhotos, deletable, discard,
+      money, num, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
       addPart: store.addPart,
@@ -187,7 +191,8 @@ export default {
         </div>
 
         <label>What was done
-          <textarea v-model="state.draft.work" rows="3" :class="{ gap: needs('what was done') }"
+          <textarea v-model="state.draft.work" rows="3"
+                    :class="{ gap: needs('what was done') || priceInWork }"
                     @input="touchDraft"
                     placeholder="Replaced starter, tested charging system."></textarea>
         </label>

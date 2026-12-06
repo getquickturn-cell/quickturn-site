@@ -43,7 +43,7 @@ const SCHEMA = {
     vehicle: { type: "string", description: "Year make model" },
     vin: { type: "string" },
     mileage: { type: "string" },
-    work: { type: "string", description: "1-3 short professional sentences describing the work" },
+    work: { type: "string", description: "1-3 short professional sentences describing the work. Never contains a price; every amount belongs in parts or extras." },
     laborHours: { type: "number" },
     laborRate: { type: "number", description: "Hourly labor rate the mechanic stated in these notes, or 0 if not stated" },
     driveHours: { type: "number" },
@@ -88,6 +88,10 @@ const SYSTEM = `You turn a mobile diesel mechanic's job notes and parts-receipt 
 Rules:
 - Use only what the notes and receipts show. Never invent customers, prices, hours or parts.
 - Parts "cost" is what the mechanic paid per item (his cost, before markup). QuickTurn adds the markup and sales tax itself, so never add markup or tax, and ignore receipt tax lines and totals; list each part.
+- Every amount of money in the notes becomes a line item: a part in "parts", anything else in
+  "extras". "Work" describes what was done and must never contain a price. "$30 in oil" is a
+  part costing 30, not a sentence; "charged him 150 for the road call" sets roadCall and, if
+  the fee differs from his usual, an extra. A price left in "work" is never billed.
 - If a price covers several items ("3 gallons of coolant, $72"), divide it so "cost" is per item.
 - Convert minutes to hours (40 min = 0.67).
 - If something is missing or unclear, leave it empty or 0 and add a short question to "questions".

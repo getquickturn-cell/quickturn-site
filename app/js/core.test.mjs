@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 
 import {
   applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingBusiness, missingRequired,
-  money, normPhone, num, smsPhonesOf, today,
+  money, normPhone, num, pricesInProse, smsPhonesOf, today,
 } from './core.js';
 
 /** The default rates a new mechanic starts with. */
@@ -173,6 +173,41 @@ test('smsPhonesOf() collects every number a mechanic may text from', () => {
     ['+13035551234']);
 
   assert.deepEqual(smsPhonesOf(blankProfile('p1')), [], 'a new profile matches nothing yet');
+});
+
+test('pricesInProse() finds money left in the description', () => {
+  // The failure this exists for: it reads like a finished invoice and bills nothing for the oil.
+  assert.deepEqual(pricesInProse({ work: 'Replaced the filter, $30 in oil' }), ['$30']);
+  assert.deepEqual(pricesInProse({ work: 'Oil was 30 dollars, filter 12 bucks' }),
+    ['30 dollars', '12 bucks']);
+  assert.deepEqual(pricesInProse({ work: 'Parts came to $1,284.50' }), ['$1,284.50']);
+  assert.deepEqual(pricesInProse({ work: 'Topped up', note: 'Belt is worn, about $90 to replace' }),
+    ['$90'], 'a recommendation carries a price too');
+
+  // The same amount twice is one problem, not two.
+  assert.deepEqual(pricesInProse({ work: '$30 of oil, so $30 on the invoice' }), ['$30']);
+});
+
+test('pricesInProse() leaves the numbers an invoice is full of alone', () => {
+  // A check that cries wolf gets ignored, which costs more than the few it would catch. Hours,
+  // PO numbers, mileage, units and VINs are all bare numbers in the same sentences.
+  assert.deepEqual(pricesInProse({
+    work: 'Unit 214, 3.5 hours on the actuator, PO 5531, 412000 miles, VIN 1FUJGLDR8CSBG1234',
+  }), []);
+  assert.deepEqual(pricesInProse({ work: '', note: '' }), []);
+  assert.deepEqual(pricesInProse({}), []);
+});
+
+test('a price left in the description blocks sending', () => {
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Replaced starter, $30 in oil', laborHours: 2, po: 'PO-88',
+  })), ['$30 moved out of the description into a part or a charge']);
+
+  // Billed properly, the same job is fine -- the oil is a part, the description is prose.
+  assert.deepEqual(missingRequired(job({
+    billTo: 'Mountain Freight', work: 'Replaced starter and topped up the oil', laborHours: 2,
+    po: 'PO-88', parts: [{ desc: 'Oil, 1 gal', qty: 1, cost: 30 }],
+  })), []);
 });
 
 test('missingRequired() names what blocks sending, in plain language', () => {
