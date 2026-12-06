@@ -164,11 +164,24 @@ async function transcribe(url: string, type: string, auth: Record<string, string
     if (bytes.length > 20_000_000) return "";
     const q = new URLSearchParams({ model: "nova-3", smart_format: "true", punctuate: "true" });
     for (const k of KEYTERMS) q.append("keyterm", k);
-    const r = await fetch(`https://api.deepgram.com/v1/listen?${q}`, {
+    const listen = (contentType: string) => fetch(`https://api.deepgram.com/v1/listen?${q}`, {
       method: "POST",
-      headers: { Authorization: `Token ${key}`, "Content-Type": type || "application/octet-stream" },
+      headers: { Authorization: `Token ${key}`, "Content-Type": contentType },
       body: bytes,
     });
+
+    let r = await listen(type || "application/octet-stream");
+
+    // Phones send voice notes in containers the declared type does not always describe in a way
+    // Deepgram accepts -- audio/amr is what has actually been arriving here. One retry letting
+    // it sniff the bytes costs a second and rescues the memo, where the alternative is telling a
+    // mechanic their job description could not be read.
+    if (!r.ok && type) {
+      const why = (await r.text()).slice(0, 300);
+      console.error("Deepgram rejected the declared type, retrying unlabelled", type, r.status, why);
+      r = await listen("application/octet-stream");
+    }
+
     if (!r.ok) { console.error("Deepgram error", r.status, (await r.text()).slice(0, 300)); return ""; }
     const out = await r.json();
     const said = String(out?.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "").trim();
@@ -462,6 +475,16 @@ Deno.serve(async (req) => {
             continue;
           }
           if (!type.startsWith("image/")) { texts.push(`[A ${type || "file"} was attached that can't be read automatically.]`); continue; }
+          // An image format Claude cannot read used to be relabelled "image/jpeg" and sent
+          // anyway, so it arrived as bytes claiming to be something they were not and read as
+          // nothing: no parts, no error, an invoice that looked complete. Say so instead, and
+          // skip the download while we are at it. HEIC is the one to expect here -- none has
+          // arrived yet, because the carrier transcodes, but that is not a guarantee.
+          if (!OK_TYPES.includes(type)) {
+            texts.push(`[A ${type} photo was attached. QuickTurn can't read that format — ask for a screenshot of the receipt instead.]`);
+            console.error("Unreadable image type", type);
+            continue;
+          }
           if (images.length >= MAX_IMAGES) continue;
           try {
             const res = await fetch(m.url, { headers: twAuth });
@@ -469,7 +492,7 @@ Deno.serve(async (req) => {
             const bytes = new Uint8Array(await res.arrayBuffer());
             if (bytes.length > 3_700_000) { texts.push("[A photo was too large to read; ask for a smaller photo.]"); continue; }
             let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-            images.push({ media_type: OK_TYPES.includes(type) ? type : "image/jpeg", data: btoa(bin) });
+            images.push({ media_type: type, data: btoa(bin) });
           } catch (_) { /* skip unreadable media */ }
         }
       }
