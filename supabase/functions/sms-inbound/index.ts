@@ -126,11 +126,30 @@ Deno.serve(async (req) => {
     const isDone = /^done[.!]*$/i.test(typed);
     const isHelp = /^(help|info)[.!]*$/i.test(typed);
 
+    // Name what arrived, so the acknowledgement can confirm it rather than be generic. "Got your
+    // voice memo" tells a mechanic the recording itself made it, which is the one part of this
+    // they have no other way to check.
+    const hasAudio = media.some((x) => /^audio\/|^video\/(3gpp|mp4)/.test(x.content_type));
+    const what = hasAudio ? "your voice memo" : (media.length && !typed ? "your photo" : "your job notes");
+    const gotJob = !!(typed || media.length) && !isDone && !isHelp;
+
+    // HELP first, and before the unknown-number branch: it is answered for everyone, because the
+    // welcome we are required to send promises it to everyone.
+    if (isHelp) return twiml(HELP);
+
     if (!mech) return twiml(firstText
       ? WELCOME + " We don't recognize this number yet, so reply with your name and business and we'll get you set up."
       : "QuickTurn: We don't recognize this number yet. Reply with your name and business and we'll get you set up.");
-    if (isHelp) return twiml(HELP);
-    if (firstText) return twiml(WELCOME);
+
+    // A mechanic's first text is almost always their first job, not a hello. The carrier-required
+    // welcome goes out either way, but on its own it confirms the service exists and says nothing
+    // about whether the job landed -- so the first job of every new mechanic, the one where they
+    // have least reason to trust this, was the one job we never acknowledged. Both together still
+    // fit inside the two segments the welcome alone already costs.
+    if (firstText) {
+      return twiml(WELCOME + (gotJob ? ` Got ${what}. We'll text your invoice back shortly.` : ""));
+    }
+
     if (isDone) return twiml("QuickTurn: Got it! We're putting your invoice together and will text it back to you shortly. Reply STOP to opt out.");
 
     // Any text carrying a job gets an answer, not only the ones that say "done".
@@ -140,13 +159,10 @@ Deno.serve(async (req) => {
     // match it, meaning every single memo was answered with silence. They had no way to tell
     // whether QuickTurn had the job or had dropped it. An imperfect invoice is survivable;
     // nothing coming back is not.
-    if (newBurst && (typed || media.length)) {
-      // Naming what arrived is the reassurance: "got your voice memo" says the recording made it,
-      // which is the part a mechanic has no other way to check.
-      const hasAudio = media.some((x) => /^audio\/|^video\/(3gpp|mp4)/.test(x.content_type));
-      const what = hasAudio ? "your voice memo" : (media.length && !typed ? "your photo" : "your job notes");
-      // Plain punctuation on purpose: an em dash would push the message out of GSM-7 into UCS-2,
-      // halving the characters per segment and splitting it into two billable texts.
+    //
+    // Plain punctuation on purpose: an em dash would push the message out of GSM-7 into UCS-2,
+    // halving the characters per segment and splitting it into two billable texts.
+    if (newBurst && gotJob) {
       return twiml(`QuickTurn: Got ${what}. We're putting the invoice together and will text it back shortly. Reply STOP to opt out.`);
     }
 
