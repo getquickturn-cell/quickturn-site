@@ -245,6 +245,19 @@ export const saveAll = async (profiles, invoices) => {
   if (invoices.length) await upsert('invoices', invoices.map(invRow));
 };
 
+/**
+ * Record what the AI drafted against what was sent.
+ *
+ * Insert-only and never read back by the app: this is measurement, not state, and nothing on
+ * screen depends on it. It is also deliberately not allowed to break a send -- an invoice going
+ * out matters more than the row describing it, so the caller swallows the failure.
+ */
+export const saveDraftReview = (row) => rest('draft_reviews', {
+  method: 'POST',
+  headers: { Prefer: 'return=minimal' },
+  body: JSON.stringify([row]),
+});
+
 export const remove = (table, id) =>
   rest(`${table}?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
 

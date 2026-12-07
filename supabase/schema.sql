@@ -25,6 +25,35 @@ alter table public.mechanics add column if not exists sms_phone3 text;
 -- against what was heard rather than guessed at.
 alter table public.inbound_messages add column if not exists transcript text;
 
+-- What the AI drafted, against what a human signed off on.
+--
+-- The team hand-checks every invoice during the pilot, so each correction they make is a labelled
+-- data point about where the AI is wrong. Recorded at send time, because that is when a human has
+-- actually approved the invoice -- an earlier snapshot would be measuring a half-finished edit.
+--
+-- invoice_id is "on delete set null" rather than cascade: deleting an invoice should not destroy
+-- the measurement, which is the one thing about it that cannot be recreated.
+create table if not exists public.draft_reviews (
+  id          bigint generated always as identity primary key,
+  invoice_id  text references public.invoices(id) on delete set null,
+  mechanic_id text references public.mechanics(id) on delete set null,
+  created_at  timestamptz not null default now(),
+  source      text,                                  -- texts | typed | mixed
+  heard       jsonb not null default '[]'::jsonb,     -- what was read from the texts and memos
+  ai_draft    jsonb not null default '{}'::jsonb,     -- the invoice as the AI produced it
+  final       jsonb not null default '{}'::jsonb,     -- the invoice as it was sent
+  fields      jsonb not null default '[]'::jsonb,     -- [{field, label, ai, human, changed, trivial}]
+  changed     integer not null default 0,             -- real corrections, trivial edits excluded
+  total_fields integer not null default 0,            -- the denominator, unrecoverable later
+  updated_by  uuid default auth.uid()
+);
+create index if not exists draft_reviews_invoice_idx on public.draft_reviews (invoice_id);
+create index if not exists draft_reviews_when_idx on public.draft_reviews (created_at desc);
+
+alter table public.draft_reviews enable row level security;
+drop policy if exists "team all draft reviews" on public.draft_reviews;
+create policy "team all draft reviews" on public.draft_reviews for all to authenticated using (true) with check (true);
+
 -- One index per column; the lookup is an OR of three equalities.
 create index if not exists mechanics_sms_phone_idx  on public.mechanics (sms_phone);
 create index if not exists mechanics_sms_phone2_idx on public.mechanics (sms_phone2);

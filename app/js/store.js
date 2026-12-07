@@ -8,7 +8,8 @@
 import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
-  applyDraft as mergeDraft, blankJob, blankProfile, calc, csvFor, missingBusiness,
+  applyDraft as mergeDraft, blankJob, blankProfile, calc, compareDraft, correctionSummary,
+  csvFor, missingBusiness,
   missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
@@ -64,6 +65,14 @@ export const state = reactive({
    * at all.
    */
   heard: [],
+  /**
+   * The invoice exactly as the AI produced it, held until the invoice is sent.
+   *
+   * Kept so the corrections a checker makes can be measured against it. Null when the current
+   * draft did not come from the AI, which is the signal not to record anything: a hand-typed
+   * invoice has no AI draft to be right or wrong about.
+   */
+  aiDraft: null,
 
   signedIn: cloud.signedIn(),
   email: (cloud.currentSession() || {}).email || '',
@@ -99,6 +108,8 @@ function load() {
     state.draft = { ...blankJob(), ...(saved.draft || {}) };
     state.editingId = saved.editingId || null;
     state.draftProfileId = saved.draftProfileId || saved.currentId;
+    // A checker who reloads mid-review still has the baseline to be measured against.
+    state.aiDraft = saved.aiDraft || null;
   } else {
     state.profiles = [blankProfile(uid())];
     state.currentId = state.profiles[0].id;
@@ -129,6 +140,7 @@ export function persist() {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       profiles: state.profiles, invoices: state.invoices, currentId: state.currentId,
       draft: state.draft, editingId: state.editingId, draftProfileId: state.draftProfileId,
+      aiDraft: state.aiDraft,
     }));
   } catch {
     toast('Could not save in this browser. Download a backup to keep your work.');
@@ -446,6 +458,7 @@ export function startNew() {
   state.photos = [];
   state.questions = [];
   state.heard = [];
+  state.aiDraft = null;
   state.draftMessageIds = [];
   state.selectedMessages = [];
   state.sendStatus = '';
@@ -478,6 +491,7 @@ export function openInvoice(id) {
   if (state.profiles.some((p) => p.id === inv.profileId)) state.currentId = inv.profileId;
   state.questions = [];
   state.heard = [];
+  state.aiDraft = null;
   state.photos = [];
   state.sendStatus = '';
   state.view = 'review';
@@ -761,6 +775,15 @@ export async function draftWithAI(notes = '') {
     state.draft = merged.job;
     state.questions = merged.questions;
     state.heard = result.heard || [];
+
+    // The baseline: the review screen as it looked before anybody touched it. Deep-copied,
+    // because state.draft is reactive and about to be edited in place -- a reference here would
+    // quietly become the corrected invoice and every field would measure as correct.
+    state.aiDraft = {
+      job: JSON.parse(JSON.stringify(merged.job)),
+      heard: result.heard || [],
+      source: state.draftMessageIds.length ? (notes.trim() ? 'mixed' : 'texts') : 'typed',
+    };
     persist();
     state.view = 'review';
     toast(merged.questions.length
@@ -813,6 +836,7 @@ export async function draftFromSelected() {
   state.photos = [];
   state.questions = [];
   state.heard = [];
+  state.aiDraft = null;
   state.sendStatus = '';
   await draftWithAI('');
 }
@@ -859,6 +883,41 @@ const slug = (s) => String(s || 'quickturn').toLowerCase().replace(/[^a-z0-9]+/g
  * QuickTurn deliberately never holds the customer's phone number — the mechanic owns that
  * relationship, and not holding it keeps QuickTurn out of the consent chain for A2P.
  */
+/**
+ * Record how much of the AI's draft survived the hand-check.
+ *
+ * Called once, after a successful text: that is the moment a human has approved the invoice, so
+ * state.draft is the corrected truth. Measuring at save time instead would catch a half-finished
+ * edit, because the first autosave fires while the checker is still reading.
+ *
+ * Deliberately silent. A failure here must never surface to whoever is working the queue, and
+ * must never fail a send -- the invoice reaching the mechanic is the product; this row is only
+ * how we find out what to fix next.
+ */
+function recordCorrections(inv, profile) {
+  const baseline = state.aiDraft;
+  if (!baseline) return;          // hand-typed: no AI draft to be right or wrong about
+  state.aiDraft = null;           // once per invoice, whatever happens next
+
+  try {
+    const rows = compareDraft(baseline.job, inv.job);
+    const summary = correctionSummary(rows);
+    cloud.saveDraftReview({
+      invoice_id: inv.id,
+      mechanic_id: profile.id,
+      source: baseline.source,
+      heard: baseline.heard,
+      ai_draft: baseline.job,
+      final: inv.job,
+      fields: rows,
+      changed: summary.changed,
+      total_fields: summary.fields,
+    }).catch((err) => console.error('Could not record corrections', err));
+  } catch (err) {
+    console.error('Could not compare the draft', err);
+  }
+}
+
 export async function textInvoiceToMechanic(renderPng) {
   const p = draftProfile();
 
@@ -900,6 +959,7 @@ export async function textInvoiceToMechanic(renderPng) {
     markSent(inv.id);
     state.sendStatus = 'Texted to ' + to;
     toast('Invoice texted');
+    recordCorrections(inv, p);
 
     // The image is forwarded to the customer; the CSV is for the mechanic's own books. Emailed
     // after the text rather than with it, so one failing says so without hiding the other.

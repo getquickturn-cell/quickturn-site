@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import {
   applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingBusiness, missingRequired,
   money, normPhone, num, pricesInProse, smsPhonesOf, today,
+  compareDraft, correctionSummary,
 } from './core.js';
 
 /** The default rates a new mechanic starts with. */
@@ -182,6 +183,119 @@ test('a customer-supplied part reaches the CSV at zero', () => {
   assert.ok(row, 'the line is in the books too, not only on the invoice');
   assert.ok(row.includes('"0.00"'));
   assert.ok(row.includes('"N"'), 'not taxable');
+});
+
+test('compareDraft reports every field, not only the changed ones', () => {
+  // The denominator matters as much as the corrections: "parts costs were right 61% of the time"
+  // cannot be recovered later from a list of mistakes alone.
+  const rows = compareDraft(job({ billTo: 'Acme' }), job({ billTo: 'Acme' }));
+
+  assert.ok(rows.length >= 13, 'every tracked field is present');
+  assert.ok(rows.every((r) => !r.changed), 'an untouched draft has no corrections');
+  assert.ok(rows.some((r) => r.field === 'billTo'));
+  assert.ok(rows.some((r) => r.field === 'laborHours'));
+});
+
+test('compareDraft does not count a capitalisation fix as an error', () => {
+  // A checker tidying "mountain freight" to "Mountain Freight" is not the AI misunderstanding the
+  // job. Counting it would make the accuracy number worse than the product is.
+  const rows = compareDraft(job({ billTo: 'mountain  freight' }), job({ billTo: 'Mountain Freight' }));
+  const billTo = rows.find((r) => r.field === 'billTo');
+
+  assert.equal(billTo.changed, true, 'the edit is still recorded');
+  assert.equal(billTo.trivial, true, 'but not as a misunderstanding');
+  assert.deepEqual(correctionSummary(rows).corrected, [], 'and it is out of the headline count');
+});
+
+test('compareDraft compares hours and costs as numbers, not text', () => {
+  // "2" and "2.0" are the same number of hours. A string compare would invent a correction.
+  const same = compareDraft(job({ laborHours: 2 }), job({ laborHours: '2.0' }));
+  assert.equal(same.find((r) => r.field === 'laborHours').changed, false);
+
+  const real = compareDraft(job({ laborHours: 2 }), job({ laborHours: 2.5 }));
+  assert.equal(real.find((r) => r.field === 'laborHours').changed, true);
+});
+
+test('compareDraft catches a corrected part cost, which is the money', () => {
+  const rows = compareDraft(
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180 }] }),
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 195 }] }),
+  );
+
+  const cost = rows.find((r) => r.field === 'parts[0].cost');
+  assert.equal(cost.ai, 180);
+  assert.equal(cost.human, 195);
+  assert.equal(cost.changed, true);
+  assert.equal(cost.trivial, false, 'a wrong number is never trivial');
+  assert.deepEqual(correctionSummary(rows).corrected, ['parts[0].cost']);
+});
+
+test('compareDraft records a part the AI missed entirely', () => {
+  // The failure that matters most: a part mentioned in the memo that never reached the invoice.
+  const rows = compareDraft(
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180 }] }),
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180 }, { desc: 'Gasket', qty: 2, cost: 20 }] }),
+  );
+
+  const count = rows.find((r) => r.field === 'parts.count');
+  assert.equal(count.ai, 1);
+  assert.equal(count.human, 2);
+
+  const added = rows.find((r) => r.field === 'parts[1].desc');
+  assert.equal(added.ai, '', 'the AI had nothing there');
+  assert.equal(added.human, 'Gasket');
+  assert.equal(added.changed, true);
+});
+
+test('compareDraft ignores the blank part rows the UI leaves behind', () => {
+  // An empty row is not a line item in calc(), so it is not a correction here either.
+  const rows = compareDraft(
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180 }] }),
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180 }, { desc: '', qty: 1, cost: '' }] }),
+  );
+
+  assert.equal(rows.some((r) => r.field === 'parts.count'), false);
+  assert.ok(rows.every((r) => !r.changed), 'nothing actually changed about this job');
+});
+
+test('compareDraft notices a part reclassified as customer supplied', () => {
+  const rows = compareDraft(
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180 }] }),
+    job({ parts: [{ desc: 'Starter', qty: 1, cost: 180, customerSupplied: true }] }),
+  );
+
+  const flag = rows.find((r) => r.field === 'parts[0].customerSupplied');
+  assert.equal(flag.ai, false);
+  assert.equal(flag.human, true);
+  assert.equal(flag.changed, true);
+});
+
+test('correctionSummary separates real corrections from tidying', () => {
+  const rows = compareDraft(
+    job({ billTo: 'acme freight', laborHours: 2, work: 'replaced starter' }),
+    job({ billTo: 'Acme Freight', laborHours: 3, work: 'Replaced starter.' }),
+  );
+  const sum = correctionSummary(rows);
+
+  assert.equal(sum.changed, 1, 'only the hours were actually wrong');
+  assert.equal(sum.trivial, 2, 'the name and the sentence were tidied');
+  assert.equal(sum.clean, false);
+  assert.deepEqual(sum.corrected, ['laborHours']);
+  assert.equal(sum.fields, rows.length, 'the denominator is the whole field list');
+});
+
+test('correctionSummary calls an untouched draft clean', () => {
+  const sum = correctionSummary(compareDraft(job({ billTo: 'Acme' }), job({ billTo: 'Acme' })));
+  assert.equal(sum.clean, true);
+  assert.equal(sum.changed, 0);
+});
+
+test('compareDraft survives a missing or empty draft', () => {
+  // A hand-typed invoice has no AI draft. This should measure as "the AI supplied nothing",
+  // not throw inside a send that has already gone out.
+  assert.doesNotThrow(() => compareDraft(null, job({ billTo: 'Acme' })));
+  const rows = compareDraft(null, job({ billTo: 'Acme' }));
+  assert.equal(rows.find((r) => r.field === 'billTo').changed, true);
 });
 
 test('shop supplies bill only when the profile charges them', () => {

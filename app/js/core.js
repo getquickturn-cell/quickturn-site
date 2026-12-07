@@ -159,6 +159,117 @@ export function calc(p, j) {
  * numbers, mileage and unit numbers, and a check that cries wolf gets ignored -- which would
  * cost more than the few it catches.
  */
+/**
+ * Compare the invoice the AI drafted against the one a human signed off on.
+ *
+ * The team hand-checks every invoice during the pilot, which means every correction they make is
+ * a free, labelled data point about where the AI is actually wrong. Without this they are all
+ * thrown away, and the accuracy question gets answered after the pilot from memory -- "it seemed
+ * mostly right" -- rather than from "labor hours were right 94% of the time, parts costs 61%".
+ * That number decides what to fix next and what to tell a customer, so it is worth recording
+ * while the invoices are still going out.
+ *
+ * Pure on purpose: no clock, no network, no DOM. Returns one row per field, including the fields
+ * nobody changed -- a field that is right every time is as much a finding as one that is wrong,
+ * and a denominator cannot be recovered later from corrections alone.
+ *
+ * `trivial` marks a change that only moved capitalisation, spacing or punctuation. Those are real
+ * edits but they are not the AI misunderstanding the job, and counting them as errors would make
+ * the accuracy number look worse than the product is.
+ */
+const FIELDS = [
+  ['billTo', 'who to bill', 'text'],
+  ['work', 'what was done', 'text'],
+  ['laborHours', 'labor hours', 'number'],
+  ['driveHours', 'drive hours', 'number'],
+  ['date', 'job date', 'text'],
+  ['po', 'PO number', 'text'],
+  ['noPo', 'no PO on this job', 'bool'],
+  ['unit', 'unit number', 'text'],
+  ['vehicle', 'vehicle', 'text'],
+  ['vin', 'VIN', 'text'],
+  ['mileage', 'mileage', 'number'],
+  ['roadCall', 'road call', 'bool'],
+  ['note', 'note', 'text'],
+];
+
+const normText = (v) => String(v ?? '').trim().replace(/\s+/g, ' ');
+
+/** Same words, ignoring case, spacing and punctuation. */
+const loose = (v) => normText(v).toLowerCase().replace(/[.,;:!?'"()\-\/]/g, '');
+
+function compareField(field, label, kind, a, b) {
+  let ai;
+  let human;
+  if (kind === 'bool') { ai = !!a; human = !!b; }
+  else if (kind === 'number') { ai = num(a); human = num(b); }
+  else { ai = normText(a); human = normText(b); }
+
+  const changed = ai !== human;
+  return {
+    field,
+    label,
+    ai,
+    human,
+    changed,
+    trivial: changed && kind === 'text' && loose(a) === loose(b),
+  };
+}
+
+/** Rows the mechanic or the AI left blank are not line items, here or in calc(). */
+const realParts = (j) => (j.parts || []).filter((x) => normText(x.desc) || num(x.cost));
+const realExtras = (j) => (j.extras || []).filter((x) => normText(x.desc) || num(x.amount));
+
+export function compareDraft(aiJob, finalJob) {
+  const ai = aiJob || {};
+  const human = finalJob || {};
+  const rows = FIELDS.map(([f, label, kind]) => compareField(f, label, kind, ai[f], human[f]));
+
+  // Parts and extras are matched by position after blanks are dropped. Inserting a part in the
+  // middle therefore reads as several changed rows rather than one insertion -- worth knowing
+  // when reading the numbers, and not worth a matching heuristic that could be wrong quietly.
+  const pairs = [
+    ['parts', 'part', realParts, [['desc', 'description', 'text'], ['qty', 'quantity', 'number'],
+      ['cost', 'cost', 'number'], ['customerSupplied', 'customer supplied', 'bool']]],
+    ['extras', 'extra charge', realExtras, [['desc', 'description', 'text'],
+      ['amount', 'amount', 'number']]],
+  ];
+
+  for (const [key, noun, pick, cols] of pairs) {
+    const a = pick(ai);
+    const h = pick(human);
+    if (a.length !== h.length) {
+      rows.push({
+        field: `${key}.count`,
+        label: `number of ${key === 'parts' ? 'parts' : 'extra charges'}`,
+        ai: a.length, human: h.length, changed: true, trivial: false,
+      });
+    }
+    for (let i = 0; i < Math.max(a.length, h.length); i += 1) {
+      for (const [col, colLabel, kind] of cols) {
+        rows.push(compareField(
+          `${key}[${i}].${col}`, `${noun} ${i + 1} ${colLabel}`, kind,
+          (a[i] || {})[col], (h[i] || {})[col],
+        ));
+      }
+    }
+  }
+
+  return rows;
+}
+
+/** The headline numbers, so a row of corrections reads without a query. */
+export function correctionSummary(rows) {
+  const real = rows.filter((r) => r.changed && !r.trivial);
+  return {
+    fields: rows.length,
+    changed: real.length,
+    trivial: rows.filter((r) => r.trivial).length,
+    clean: real.length === 0,
+    corrected: real.map((r) => r.field),
+  };
+}
+
 export function pricesInProse(job) {
   const text = [job.work, job.note].map((v) => String(v || '')).join('\n');
   const found = [
