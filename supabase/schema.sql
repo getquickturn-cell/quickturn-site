@@ -31,6 +31,8 @@ alter table public.inbound_messages add column if not exists transcript text;
 -- once, not every time the schedule fires. Null means nobody has been told yet, which is also
 -- what makes a failed send retry on the next run rather than vanish.
 alter table public.inbound_messages add column if not exists alerted_at timestamptz;
+create index if not exists inbound_unalerted_idx
+  on public.inbound_messages (received_at) where status = 'new' and alerted_at is null;
 
 -- Hand out an invoice number that nobody else can be holding at the same time.
 --
@@ -95,8 +97,7 @@ $$;
 
 revoke all on function public.next_invoice_number(text, text, integer) from public;
 grant execute on function public.next_invoice_number(text, text, integer) to authenticated;
-create index if not exists inbound_unalerted_idx
-  on public.inbound_messages (received_at) where status = 'new' and alerted_at is null;
+
 
 -- What the AI drafted, against what a human signed off on.
 --
