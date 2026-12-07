@@ -330,7 +330,7 @@ export default {
           <button class="btn primary big"
                   :disabled="missing.length > 0 || missingDetails.length > 0 || state.busy === 'send'"
                   @click="textInvoice">
-            {{ state.busy === 'send' ? 'Sending…' : 'Text invoice to mechanic' }}
+            {{ state.busy === 'send' ? 'Sending…' : 'Send invoice to mechanic' }}
           </button>
           <button class="btn green" @click="save">Save draft</button>
           <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
@@ -338,15 +338,20 @@ export default {
         </div>
 
         <p v-if="state.sendStatus" class="note"
-           :class="state.sendStatus.startsWith('Texted') ? 'ok' : 'warn'">
+           :class="state.sendOk === null ? '' : (state.sendOk ? 'ok' : 'warn')">
           {{ state.sendStatus }}
         </p>
         <p v-else-if="missing.length || missingDetails.length" class="note">
           Sending is off until the gaps above are filled in.
         </p>
+        <!-- Both halves spelled out, because they go to different places and are for different
+             people: the image is what the customer eventually sees, the CSV is what goes into
+             the mechanic's books. Somebody checking an invoice should know what is about to
+             leave, and to whom. -->
         <p v-else class="note">
-          Goes to {{ profile.textFrom || profile.phone || 'the mechanic' }} as an image they forward
-          to their customer.
+          Texts the invoice image to {{ profile.textFrom || profile.phone || 'the mechanic' }}
+          for them to forward to their customer, and emails the QuickBooks CSV and a PDF copy
+          to {{ profile.email || 'the mechanic' }} for their own books.
         </p>
       </div>
     </div>

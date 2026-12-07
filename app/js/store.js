@@ -98,6 +98,14 @@ export const state = reactive({
    */
   cloudStatus: '',
   sendStatus: '',
+  /**
+   * Whether the last send worked, as a value rather than something read back out of the message.
+   *
+   * The review screen used to decide green-or-amber by testing whether sendStatus started with
+   * "Texted", which quietly tied the colour of the result to the first word of a sentence --
+   * rewording the message turned a success amber. Null means nothing has been attempted yet.
+   */
+  sendOk: null,
 });
 
 // ---------------------------------------------------------------------------
@@ -517,6 +525,7 @@ export function startNew() {
   state.draftMessageIds = [];
   state.selectedMessages = [];
   state.sendStatus = '';
+  state.sendOk = null;
   state.view = 'review';
   persist();
 }
@@ -549,6 +558,7 @@ export function openInvoice(id) {
   state.aiDraft = null;
   state.photos = [];
   state.sendStatus = '';
+  state.sendOk = null;
   state.view = 'review';
   persist();
 }
@@ -816,6 +826,7 @@ export async function draftWithAI(notes = '') {
 
   state.busy = 'draft';
   state.sendStatus = '';
+  state.sendOk = null;
   try {
     const result = await cloud.draft({
       notes, images: state.photos, messageIds: state.draftMessageIds,
@@ -893,6 +904,7 @@ export async function draftFromSelected() {
   state.heard = [];
   state.aiDraft = null;
   state.sendStatus = '';
+  state.sendOk = null;
   await draftWithAI('');
 }
 
@@ -981,6 +993,7 @@ export async function textInvoiceToMechanic(renderPng) {
   // failed that test every time. normPhone is the same conversion sms_phone already stores.
   const to = normPhone(p.textFrom || p.phone);
   if (!/^\+1\d{10}$/.test(to)) {
+    state.sendOk = false;
     state.sendStatus = p.textFrom || p.phone
       ? `${p.textFrom || p.phone} is not a 10-digit US mobile number. Fix it in Settings.`
       : 'Add this mechanic’s cell number in Settings first.';
@@ -989,19 +1002,22 @@ export async function textInvoiceToMechanic(renderPng) {
 
   const blockers = missing();
   if (blockers.length) {
+    state.sendOk = false;
     state.sendStatus = 'Fill in ' + blockers.join(', ') + ' before sending.';
     return;
   }
 
   const gaps = missingDetails();
   if (gaps.length) {
+    state.sendOk = false;
     state.sendStatus = `${p.businessName} is missing ${gaps.join(', ')}. Add it in Settings.`;
     return;
   }
 
   const inv = saveInvoice();
   state.busy = 'send';
-  state.sendStatus = 'Sending…';
+  state.sendOk = null;
+  state.sendStatus = 'Sending the text and the email…';
   try {
     const png = renderPng(p, inv);
     const result = await cloud.sendInvoiceImage({
@@ -1010,9 +1026,12 @@ export async function textInvoiceToMechanic(renderPng) {
       text: `Invoice #${inv.number} for ${inv.job.billTo} — ${'$' + calc(p, inv.job).total.toFixed(2)}. Forward this image to your customer.`,
       invoiceId: inv.id,
     });
-    if (!result.ok) { state.sendStatus = result.error; return; }
+    if (!result.ok) { state.sendOk = false; state.sendStatus = result.error; return; }
     markSent(inv.id);
-    state.sendStatus = 'Texted to ' + to;
+    // Overwritten by emailCsvAndPdf a moment later. Set anyway, so that if the email step
+    // throws, the screen still says the invoice itself reached the mechanic.
+    state.sendOk = true;
+    state.sendStatus = `Invoice texted to ${to}. Sending the email…`;
     toast('Invoice texted');
     recordCorrections(inv, p);
 
@@ -1021,6 +1040,7 @@ export async function textInvoiceToMechanic(renderPng) {
     await emailCsvAndPdf(p, inv, png, to);
   } catch (err) {
     console.error(err);
+    state.sendOk = false;
     state.sendStatus = 'Could not send. Check your connection and try again.';
   } finally {
     state.busy = '';
@@ -1057,8 +1077,9 @@ export function downloadInvoiceImage(renderPng) {
  */
 async function emailCsvAndPdf(p, inv, png, textedTo) {
   if (!String(p.email || '').trim()) {
-    state.sendStatus = `Texted to ${textedTo}. No email on file, so the CSV was not sent — `
-      + 'add one in Settings.';
+    state.sendOk = false;
+    state.sendStatus = `Invoice texted to ${textedTo}, but there is no email on file, so the `
+      + 'QuickBooks CSV and PDF were not sent. Add an email in Settings.';
     return;
   }
 
@@ -1073,12 +1094,15 @@ async function emailCsvAndPdf(p, inv, png, textedTo) {
   });
 
   if (!result.ok) {
-    state.sendStatus = `Texted to ${textedTo}, but the email failed: ${result.error}`;
+    state.sendOk = false;
+    state.sendStatus = `Invoice texted to ${textedTo}, but the email failed: ${result.error}`;
     return;
   }
+  state.sendOk = true;
   state.sendStatus = result.pdfFailed
-    ? `Texted to ${textedTo} and emailed the CSV to ${p.email} — the PDF could not be built.`
-    : `Texted to ${textedTo}, CSV and PDF emailed to ${p.email}.`;
+    ? `Invoice texted to ${textedTo} and the QuickBooks CSV emailed to ${p.email}. `
+      + 'The PDF could not be built, so only the CSV was attached.'
+    : `Invoice texted to ${textedTo}, and the QuickBooks CSV and PDF emailed to ${p.email}.`;
 }
 
 /** Download the QuickBooks CSV for this one invoice. */
