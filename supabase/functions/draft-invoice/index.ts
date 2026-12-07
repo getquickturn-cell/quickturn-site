@@ -310,6 +310,85 @@ async function fetchMedia(body: Record<string, unknown>, supaUrl: string): Promi
   return json({ images, audio });
 }
 
+/**
+ * Email the team about jobs that have been waiting too long.
+ *
+ * Every mechanic who texts is told their invoice is coming shortly. The queue shows how long each
+ * job has been waiting, but only to somebody who already has it open -- so a job that arrives at
+ * four o'clock on a Friday reaches nobody until somebody happens to look. This is what makes the
+ * promise mean something when the app is closed.
+ *
+ * Each job is emailed once. `alerted_at` is stamped only after the email is accepted, so a send
+ * that fails is retried on the next run instead of being silently marked as handled.
+ */
+async function waitingAlert(supaUrl: string): Promise<Response> {
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const headers = { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" };
+
+  const to = (Deno.env.get("ALERT_EMAIL") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!to.length) return json({ error: "Set ALERT_EMAIL to turn on waiting alerts." }, 500);
+
+  const key = secret("RESEND_API_KEY", "Resend API key");
+  if (!key) return json({ error: "Emailing isn't set up yet (RESEND_API_KEY is missing)." }, 500);
+
+  const minutes = Number(Deno.env.get("ALERT_AFTER_MINUTES") ?? "120") || 120;
+  const cutoff = new Date(Date.now() - minutes * 60_000).toISOString();
+
+  const q = `select=id,received_at,from_phone,body,media&status=eq.new&alerted_at=is.null`
+    + `&received_at=lt.${encodeURIComponent(cutoff)}&order=received_at.asc&limit=50`;
+  const r = await fetch(`${supaUrl}/rest/v1/inbound_messages?${q}`, { headers });
+  if (!r.ok) {
+    console.error("Waiting alert query failed", r.status, (await r.text()).slice(0, 300));
+    return json({ error: "Could not read the queue." }, 500);
+  }
+
+  const rows = await r.json();
+  if (!rows.length) return json({ ok: true, alerted: 0 });
+
+  const since = (iso: string) => {
+    const mins = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
+    if (mins < 60) return `${mins} minutes`;
+    const hours = Math.floor(mins / 60);
+    return hours < 24 ? `${hours} hours` : `${Math.floor(hours / 24)} days`;
+  };
+
+  const lines = rows.map((row: Record<string, unknown>) => {
+    const body = String(row.body ?? "").replace(/\s+/g, " ").trim();
+    const media = Array.isArray(row.media) ? row.media.length : 0;
+    const what = body ? (body.length > 90 ? body.slice(0, 90) + "..." : body)
+      : (media ? `${media} attachment${media > 1 ? "s" : ""}, no text` : "(empty)");
+    return `  ${row.from_phone} - waiting ${since(String(row.received_at))}\n    ${what}`;
+  }).join("\n\n");
+
+  const subject = `QuickTurn: ${rows.length} job${rows.length > 1 ? "s" : ""} waiting over ${
+    minutes >= 60 ? `${Math.round(minutes / 60)}h` : `${minutes}m`}`;
+  const text = `${rows.length} job${rows.length > 1 ? "s have" : " has"} been waiting in the QuickTurn queue.\n\n`
+    + `${lines}\n\nEach of these mechanics was told their invoice was coming shortly.\n`
+    + `Open the queue: https://getquickturn.com/app\n`;
+
+  const from = secret("INVOICE_FROM_EMAIL", "Invoice from email") || "QuickTurn <invoices@getquickturn.com>";
+  const sent = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to, subject, text }),
+  });
+
+  if (!sent.ok) {
+    console.error("Waiting alert email failed", sent.status, (await sent.text()).slice(0, 300));
+    return json({ error: "Could not send the alert." }, 502);
+  }
+
+  // Only now. Stamping before the send would mark a job as handled that nobody was told about.
+  const ids = rows.map((row: Record<string, unknown>) => row.id).join(",");
+  await fetch(`${supaUrl}/rest/v1/inbound_messages?id=in.(${ids})`, {
+    method: "PATCH",
+    headers: { ...headers, Prefer: "return=minimal" },
+    body: JSON.stringify({ alerted_at: new Date().toISOString() }),
+  }).catch((e) => console.error("Could not stamp alerted_at", String(e)));
+
+  return json({ ok: true, alerted: rows.length });
+}
+
 /** Base64 of a UTF-8 string. btoa alone throws on anything outside Latin-1, and a customer
  *  name with an accent or a dash is enough to do it. */
 function b64(text: string): string {
@@ -431,9 +510,22 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
 
   try {
+    const supaUrl = Deno.env.get("SUPABASE_URL") ?? "";
+
+    // 0) The scheduler, which has no user to sign in as.
+    //
+    // Checked before the body is read, so an unauthenticated caller still cannot make us parse
+    // a large request. It carries its own secret rather than the service role key: both live in
+    // the cron job definition inside the database, but if that definition ever leaked, this one
+    // only lets somebody trigger an alert email, where the service key is the whole database.
+    //
+    // Fails closed. An unset CRON_SECRET makes the left side empty and no header can match it.
+    const cronKey = req.headers.get("x-quickturn-cron") ?? "";
+    const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
+    if (cronSecret && cronKey === cronSecret) return await waitingAlert(supaUrl);
+
     // 1) Who is calling? Only signed-in users on the allow list.
     const auth = req.headers.get("Authorization") ?? "";
-    const supaUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     const who = await fetch(`${supaUrl}/auth/v1/user`, { headers: { Authorization: auth, apikey: anon } });
     if (!who.ok) return json({ error: "Please sign in again." }, 401);

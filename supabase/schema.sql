@@ -25,6 +25,15 @@ alter table public.mechanics add column if not exists sms_phone3 text;
 -- against what was heard rather than guessed at.
 alter table public.inbound_messages add column if not exists transcript text;
 
+-- When the team was told this job was going cold.
+--
+-- Set by the scheduled waiting-alert, and the reason it does not nag: an overdue job is emailed
+-- once, not every time the schedule fires. Null means nobody has been told yet, which is also
+-- what makes a failed send retry on the next run rather than vanish.
+alter table public.inbound_messages add column if not exists alerted_at timestamptz;
+create index if not exists inbound_unalerted_idx
+  on public.inbound_messages (received_at) where status = 'new' and alerted_at is null;
+
 -- What the AI drafted, against what a human signed off on.
 --
 -- The team hand-checks every invoice during the pilot, so each correction they make is a labelled

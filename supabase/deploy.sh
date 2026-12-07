@@ -14,7 +14,11 @@
 #
 # Secrets are NOT set by this script. They live in Supabase > Edge Functions > Secrets:
 #   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, DEEPGRAM_API_KEY,
-#   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, ALLOWED_EMAILS
+#   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, ALLOWED_EMAILS,
+#   RESEND_API_KEY, INVOICE_FROM_EMAIL
+#
+# And for the scheduled waiting alert (see supabase/cron.sql):
+#   CRON_SECRET, ALERT_EMAIL, ALERT_AFTER_MINUTES (optional, defaults to 120)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
