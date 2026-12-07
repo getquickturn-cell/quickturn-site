@@ -39,7 +39,12 @@ select cron.schedule(
       'Content-Type', 'application/json',
       'x-quickturn-cron', 'PASTE_YOUR_CRON_SECRET_HERE'
     ),
-    body := jsonb_build_object('action', 'waiting-alert')
+    body := jsonb_build_object('action', 'waiting-alert'),
+    -- pg_net defaults to 5 seconds, and this call reads the queue and then waits on Resend.
+    -- A timeout here does not stop the alert -- the request was already made, so the email
+    -- still goes -- but every run would be logged as failed, which is how a working alert
+    -- gets switched off by somebody reading the logs.
+    timeout_milliseconds := 30000
   );
   $$
 );
