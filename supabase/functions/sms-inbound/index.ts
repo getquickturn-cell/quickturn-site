@@ -65,7 +65,7 @@ Deno.serve(async (req) => {
     const from = normalizePhone(params.get("From") ?? "");
     const body = (params.get("Body") ?? "").slice(0, 5000);
     const n = Math.min(parseInt(params.get("NumMedia") ?? "0", 10) || 0, 10);
-    const media = [];
+    const media: { url: string; content_type: string }[] = [];
     for (let i = 0; i < n; i++) {
       const url = params.get(`MediaUrl${i}`);
       if (url) media.push({ url, content_type: params.get(`MediaContentType${i}`) ?? "" });
@@ -81,24 +81,75 @@ Deno.serve(async (req) => {
     const m = await fetch(`${supaUrl}/rest/v1/mechanics?select=id&${match}&limit=1`, { headers });
     const mech = m.ok ? (await m.json())[0] : null;
 
-    // First text ever from this number? They get the opt-in confirmation promised in our carrier registration.
-    const prior = await fetch(`${supaUrl}/rest/v1/inbound_messages?select=id&from_phone=eq.${encodeURIComponent(from)}&limit=1`, { headers });
-    const firstText = prior.ok ? (await prior.json()).length === 0 : false;
+    // The last text we already have from this number. One query answers two questions: is this
+    // their first text ever, and is this the start of a new job or the middle of one they are
+    // still describing? Asked before the insert, so it describes the previous message.
+    const prior = await fetch(
+      `${supaUrl}/rest/v1/inbound_messages?select=received_at&from_phone=eq.${encodeURIComponent(from)}&order=received_at.desc&limit=1`,
+      { headers },
+    );
+    const lastSeen: string | undefined = prior.ok ? (await prior.json())[0]?.received_at : undefined;
+    const firstText = prior.ok && !lastSeen;
+
+    // A mechanic writing up one job often sends two or three texts and a photo in a row.
+    // Acknowledging each would be three texts for one invoice -- billable, and irritating to
+    // somebody standing next to a truck. So the acknowledgement fires only on the text that
+    // starts a burst, and the rest of the burst is silent.
+    //
+    // Short window on purpose. The two ways this can be wrong are not equal: acknowledging
+    // twice for one job is mild annoyance, while staying silent on a real job is the failure
+    // this whole branch exists to prevent. A burst describing one truck arrives inside a minute;
+    // a mechanic working through a yard can start the next job a few minutes later and must
+    // still hear back. So the window covers the burst and nothing more.
+    const QUIET_MS = 3 * 60 * 1000;
+    const newBurst = !lastSeen || (Date.now() - Date.parse(lastSeen)) > QUIET_MS;
+
     const WELCOME = "QuickTurn LLC: Thanks for texting! We'll turn your job notes into invoices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.";
+    // Promised in WELCOME above, so it has to exist. Twilio answers HELP itself when Advanced
+    // Opt-Out is on; this covers the case where it is not.
+    const HELP = "QuickTurn LLC: Text your job notes or send a voice memo and we'll turn it into an invoice and text it back. Msg & data rates may apply. Reply STOP to opt out.";
 
     const ins = await fetch(`${supaUrl}/rest/v1/inbound_messages`, {
       method: "POST",
       headers: { ...headers, Prefer: "resolution=ignore-duplicates" },
       body: JSON.stringify({ from_phone: from, mechanic_id: mech?.id ?? null, body, media, twilio_sid: params.get("MessageSid") }),
     });
-    if (!ins.ok) console.error("Insert failed", ins.status, await ins.text());
+    // The insert is what makes the job exist. If it failed, nobody will ever see this text, so
+    // saying "got it" would be a lie that leaves the mechanic waiting all day for an invoice
+    // that was never coming. Tell them instead, while they are still holding the phone.
+    if (!ins.ok) {
+      console.error("Insert failed", ins.status, await ins.text());
+      return twiml("QuickTurn: Something went wrong on our end and we did not get that. Please send it again in a few minutes.");
+    }
 
-    const isDone = /^\s*done\s*[.!]*\s*$/i.test(body);
+    const typed = body.trim();
+    const isDone = /^done[.!]*$/i.test(typed);
+    const isHelp = /^(help|info)[.!]*$/i.test(typed);
+
     if (!mech) return twiml(firstText
       ? WELCOME + " We don't recognize this number yet, so reply with your name and business and we'll get you set up."
       : "QuickTurn: We don't recognize this number yet. Reply with your name and business and we'll get you set up.");
+    if (isHelp) return twiml(HELP);
     if (firstText) return twiml(WELCOME);
     if (isDone) return twiml("QuickTurn: Got it! We're putting your invoice together and will text it back to you shortly. Reply STOP to opt out.");
+
+    // Any text carrying a job gets an answer, not only the ones that say "done".
+    //
+    // Before this, only the literal word "done" was acknowledged, so a mechanic who texted their
+    // notes heard nothing -- and a voice memo, which carries no body text at all, could never
+    // match it, meaning every single memo was answered with silence. They had no way to tell
+    // whether QuickTurn had the job or had dropped it. An imperfect invoice is survivable;
+    // nothing coming back is not.
+    if (newBurst && (typed || media.length)) {
+      // Naming what arrived is the reassurance: "got your voice memo" says the recording made it,
+      // which is the part a mechanic has no other way to check.
+      const hasAudio = media.some((x) => /^audio\/|^video\/(3gpp|mp4)/.test(x.content_type));
+      const what = hasAudio ? "your voice memo" : (media.length && !typed ? "your photo" : "your job notes");
+      // Plain punctuation on purpose: an em dash would push the message out of GSM-7 into UCS-2,
+      // halving the characters per segment and splitting it into two billable texts.
+      return twiml(`QuickTurn: Got ${what}. We're putting the invoice together and will text it back shortly. Reply STOP to opt out.`);
+    }
+
     return twiml();
   } catch (e) {
     console.error(e);
