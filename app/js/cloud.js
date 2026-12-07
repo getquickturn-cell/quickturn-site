@@ -252,6 +252,31 @@ export const saveAll = async (profiles, invoices) => {
  * screen depends on it. It is also deliberately not allowed to break a send -- an invoice going
  * out matters more than the row describing it, so the caller swallows the failure.
  */
+/**
+ * Ask Postgres for an invoice number no other browser can also be using.
+ *
+ * Returns null rather than throwing on any failure. A number worked out in this browser is what
+ * happened before this existed, so falling back to it is the behaviour we already shipped and
+ * tested -- where failing the send outright would be a new way to not get an invoice out, which
+ * is the one outcome the pilot cannot afford.
+ *
+ * `invoiceId` must be this invoice's own id. Without it the invoice's existing row reads as
+ * somebody else holding the number, and every send would renumber itself.
+ */
+export async function reserveInvoiceNumber(mechanicId, invoiceId, keep) {
+  try {
+    const rows = await rest('rpc/next_invoice_number', {
+      method: 'POST',
+      body: JSON.stringify({ mech: mechanicId, inv_id: invoiceId ?? null, keep: keep ?? null }),
+    });
+    const n = Number(Array.isArray(rows) ? rows[0] : rows);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch (err) {
+    console.error('Could not reserve an invoice number', err);
+    return null;
+  }
+}
+
 export const saveDraftReview = (row) => rest('draft_reviews', {
   method: 'POST',
   headers: { Prefer: 'return=minimal' },

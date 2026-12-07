@@ -1019,6 +1019,21 @@ export async function textInvoiceToMechanic(renderPng) {
   state.sendOk = null;
   state.sendStatus = 'Sending the text and the email…';
   try {
+    // Settle the number before the image is drawn, because the number is printed on it and the
+    // image is what a customer keeps. Postgres hands out one nobody else can be holding; this is
+    // the last moment that can still be done without renumbering something already sent.
+    //
+    // A null answer means the database could not be reached, and the browser-side number stands.
+    // That is exactly what shipped before this existed, so the worst case here is the old
+    // behaviour rather than a send that does not happen.
+    const reserved = await cloud.reserveInvoiceNumber(p.id, inv.id, inv.number);
+    if (reserved && reserved !== inv.number) {
+      console.warn(`Invoice number ${inv.number} was already taken; using ${reserved}`);
+      inv.number = reserved;
+      if (num(p.nextNumber) <= reserved) p.nextNumber = reserved + 1;
+      persist();
+    }
+
     const png = renderPng(p, inv);
     const result = await cloud.sendInvoiceImage({
       to,

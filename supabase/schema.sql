@@ -31,6 +31,70 @@ alter table public.inbound_messages add column if not exists transcript text;
 -- once, not every time the schedule fires. Null means nobody has been told yet, which is also
 -- what makes a failed send retry on the next run rather than vanish.
 alter table public.inbound_messages add column if not exists alerted_at timestamptz;
+
+-- Hand out an invoice number that nobody else can be holding at the same time.
+--
+-- The app worked this out in the browser, from its own copy of the invoices plus a counter on the
+-- profile. Two people saving a new invoice for the same mechanic at the same moment both read the
+-- same highest number and both took the next one -- so one mechanic's customer and another's
+-- received a different invoice carrying the same number, and importing both into QuickBooks is
+-- then a problem that has to be untangled by hand.
+--
+-- "for update" on the mechanic row is what makes this safe: a second caller waits there until the
+-- first has finished and committed, so it reads a counter that already includes the first's
+-- number instead of the one it had a millisecond earlier.
+--
+-- `keep` is the number the invoice is already showing on screen. It is honoured when no other
+-- invoice has taken it, because renumbering an invoice somebody is looking at -- or worse, has
+-- already texted -- is its own kind of wrong. Only a genuine collision moves it.
+create or replace function public.next_invoice_number(mech text, inv_id text, keep integer)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  taken boolean;
+  n integer;
+begin
+  -- Serialises concurrent callers for this mechanic. Also the reason an unknown mechanic is an
+  -- error rather than a silent 1001: that would be a number nothing else knows about.
+  perform 1 from public.mechanics where id = mech for update;
+  if not found then
+    raise exception 'Unknown mechanic %', mech using errcode = 'no_data_found';
+  end if;
+
+  if keep is not null then
+    select exists (
+      select 1 from public.invoices
+      where mechanic_id = mech and number = keep and id is distinct from inv_id
+    ) into taken;
+    if not taken then
+      -- Keep it, but make sure the counter never hands it out again.
+      update public.mechanics
+      set data = jsonb_set(data, '{nextNumber}', to_jsonb(greatest(
+        coalesce((data->>'nextNumber')::integer, 1001), keep + 1)))
+      where id = mech;
+      return keep;
+    end if;
+  end if;
+
+  select greatest(
+    coalesce((m.data->>'nextNumber')::integer, 1001),
+    coalesce((select max(i.number) + 1 from public.invoices i where i.mechanic_id = mech), 1001)
+  ) into n
+  from public.mechanics m where m.id = mech;
+
+  update public.mechanics
+  set data = jsonb_set(data, '{nextNumber}', to_jsonb(n + 1))
+  where id = mech;
+
+  return n;
+end
+$$;
+
+revoke all on function public.next_invoice_number(text, text, integer) from public;
+grant execute on function public.next_invoice_number(text, text, integer) to authenticated;
 create index if not exists inbound_unalerted_idx
   on public.inbound_messages (received_at) where status = 'new' and alerted_at is null;
 
