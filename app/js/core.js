@@ -270,6 +270,46 @@ export function correctionSummary(rows) {
   };
 }
 
+/**
+ * How long a job has been waiting, and whether that is now a problem.
+ *
+ * Every mechanic who texts is told the invoice is coming "shortly", which is a promise with no
+ * mechanism behind it: the job sits in the queue until somebody opens the app and notices. An
+ * absolute timestamp does not help with that -- reading "Dec 6, 2:14 PM" and working out that it
+ * is five hours old is exactly the arithmetic nobody does on a busy afternoon.
+ *
+ * Thresholds, not a gradient, because the question is what to do: under two hours is normal
+ * working pace, over two hours wants attention, and over six hours means a mechanic has been
+ * waiting most of a working day for something we told them was coming shortly.
+ *
+ * `now` is a parameter so this stays pure and testable -- core.js owns no clock.
+ */
+export const WAIT_WARN_MS = 2 * 60 * 60 * 1000;
+export const WAIT_LATE_MS = 6 * 60 * 60 * 1000;
+
+export function ageLabel(iso, now = Date.now()) {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '';
+
+  const mins = Math.floor((now - at) / 60000);
+  if (mins < 1) return 'just now';          // includes a clock skewed slightly into the future
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+export function waitLevel(iso, now = Date.now()) {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '';
+
+  const ms = now - at;
+  if (ms >= WAIT_LATE_MS) return 'late';
+  if (ms >= WAIT_WARN_MS) return 'warn';
+  return '';
+}
+
 export function pricesInProse(job) {
   const text = [job.work, job.note].map((v) => String(v || '')).join('\n');
   const found = [

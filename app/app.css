@@ -22,6 +22,7 @@
   --ok-bg: #dcfce7;
   --ok-ink: #14532d;
   --danger: #b91c1c;
+  --danger-bg: #fee2e2;
   --radius: 12px;
 
   /* Archivo matches getquickturn.com. The system stack behind it is what renders until the
@@ -912,3 +913,18 @@ input.code { max-width: 300px; }
    it unclear which is which. */
 .voices { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .voice { width: 100%; max-width: 420px; height: 38px; }
+
+/* How long a job has been waiting. Normal waits are quiet -- only an overdue one earns colour,
+   so that colour still means something when it appears. */
+.msg-age { margin-left: 8px; font-variant-numeric: tabular-nums; }
+.msg-age.warn { color: var(--warn-ink); font-weight: 600; }
+.msg-age.late { color: var(--danger); font-weight: 700; }
+
+/* The same two levels on a mechanic's group heading and on the tab count, so a collapsed group
+   or an unopened tab still shows there is something going cold. */
+.tag.late { background: var(--danger-bg); color: var(--danger); }
+.count.late { background: var(--danger); color: #fff; }
+
+/* Sits above the tab body rather than inside it: a job going cold while somebody reads the
+   Invoices tab is the case this exists for. */
+.wait-banner { margin-bottom: 4px; }

@@ -127,6 +127,26 @@ test('no CSS class is both a standalone rule and a modifier on another class', a
  *
  * There is no build step and no CSS tooling here, so nothing else notices a missing rule.
  */
+/**
+ * Every custom property a rule reads must actually be defined.
+ *
+ * The class test above checks that a rule exists, not that it draws anything. A rule reading an
+ * undefined variable is valid CSS that renders as nothing -- `background: var(--danger-bg)` on an
+ * overdue badge produced a transparent badge, and the whole suite passed. The failure mode is the
+ * same one the class test was written for: no build step, no CSS tooling, nothing else looking.
+ */
+test('every CSS variable a rule reads is defined', async () => {
+  const css = await readFile(join(here, '..', 'app.css'), 'utf8');
+
+  // The second argument of var() is a fallback, so `var(--x, red)` still draws without --x.
+  // Only the undefended reads matter.
+  const used = new Set([...css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map((m) => m[1]));
+  const defined = new Set([...css.matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1]));
+
+  const missing = [...used].filter((v) => !defined.has(v)).sort();
+  assert.deepEqual(missing, [], `used with no definition:\n  ${missing.join('\n  ')}`);
+});
+
 test('every class used in a template is defined in app.css', async () => {
   const css = await readFile(join(here, '..', 'app.css'), 'utf8');
   const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][\w-]*)/g)].map((m) => m[1]));

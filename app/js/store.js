@@ -8,8 +8,8 @@
 import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
-  applyDraft as mergeDraft, blankJob, blankProfile, calc, compareDraft, correctionSummary,
-  csvFor, missingBusiness,
+  ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, calc, compareDraft,
+  correctionSummary, csvFor, missingBusiness, waitLevel,
   missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
@@ -73,6 +73,14 @@ export const state = reactive({
    * invoice has no AI draft to be right or wrong about.
    */
   aiDraft: null,
+  /**
+   * The current time, updated on a timer.
+   *
+   * Held in state so "waiting 3h" labels age by themselves. Reading Date.now() inside a computed
+   * would not do it: Vue has no way to know the clock moved, so a queue left open would keep
+   * showing the age it had when it was opened, which is exactly when it matters least.
+   */
+  now: Date.now(),
 
   signedIn: cloud.signedIn(),
   email: (cloud.currentSession() || {}).email || '',
@@ -133,6 +141,19 @@ export function toast(message) {
   state.toast = message;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { state.toast = ''; }, 3200);
+}
+
+/**
+ * Start the clock that ages the waiting labels.
+ *
+ * Exported rather than started on import: a timer running at module scope would keep the test
+ * process alive, and every test file that imports the store would pay for it.
+ */
+let clockTimer = null;
+export function startClock(everyMs = 60000) {
+  if (clockTimer) return;
+  state.now = Date.now();
+  clockTimer = setInterval(() => { state.now = Date.now(); }, everyMs);
 }
 
 export function persist() {
@@ -262,6 +283,40 @@ const isOrphan = (m) => m.status === 'used' && !m.invoice_id;
 
 export const waitingMessages = () =>
   state.inbox.filter((m) => (m.status === 'new' || isOrphan(m)) && inFilter(m));
+
+/**
+ * Every waiting job, ignoring the mechanic filter.
+ *
+ * The filter is for looking at one mechanic's work; it must not decide whether an alert fires.
+ * Filtered to Danny's jobs, a queue would otherwise cheerfully report nothing waiting while one
+ * of Aaron's had been sitting for six hours.
+ */
+export const allWaiting = () =>
+  state.inbox.filter((m) => m.status === 'new' || isOrphan(m));
+
+/** How much is waiting and how long the worst of it has been there. */
+export function waitingStats() {
+  const msgs = allWaiting();
+  let oldest = null;
+  let late = 0;
+  let warn = 0;
+
+  for (const m of msgs) {
+    const at = Date.parse(m.received_at);
+    if (Number.isFinite(at) && (oldest === null || at < oldest)) oldest = at;
+
+    const level = waitLevel(m.received_at, state.now);
+    if (level === 'late') late += 1;
+    else if (level === 'warn') warn += 1;
+  }
+
+  return {
+    count: msgs.length,
+    late,
+    warn,
+    oldestLabel: oldest === null ? '' : ageLabel(new Date(oldest).toISOString(), state.now),
+  };
+}
 export const archivedMessages = () => state.inbox.filter((m) => m.status === 'ignored' && inFilter(m));
 export const messagesFor = (invoiceId) =>
   state.inbox.filter((m) => m.status === 'used' && m.invoice_id === invoiceId);

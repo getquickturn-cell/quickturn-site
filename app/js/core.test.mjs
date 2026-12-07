@@ -13,6 +13,7 @@ import {
   applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingBusiness, missingRequired,
   money, normPhone, num, pricesInProse, smsPhonesOf, today,
   compareDraft, correctionSummary,
+  ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
 } from './core.js';
 
 /** The default rates a new mechanic starts with. */
@@ -296,6 +297,44 @@ test('compareDraft survives a missing or empty draft', () => {
   assert.doesNotThrow(() => compareDraft(null, job({ billTo: 'Acme' })));
   const rows = compareDraft(null, job({ billTo: 'Acme' }));
   assert.equal(rows.find((r) => r.field === 'billTo').changed, true);
+});
+
+const AT = Date.parse('2026-12-06T14:00:00Z');
+const ago = (ms) => new Date(AT - ms).toISOString();
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+
+test('ageLabel counts in the unit a person would use', () => {
+  assert.equal(ageLabel(ago(0), AT), 'just now');
+  assert.equal(ageLabel(ago(30 * 1000), AT), 'just now');
+  assert.equal(ageLabel(ago(5 * MIN), AT), '5m ago');
+  assert.equal(ageLabel(ago(59 * MIN), AT), '59m ago');
+  assert.equal(ageLabel(ago(HOUR), AT), '1h ago');
+  assert.equal(ageLabel(ago(23 * HOUR), AT), '23h ago');
+  assert.equal(ageLabel(ago(24 * HOUR), AT), '1d ago');
+  assert.equal(ageLabel(ago(3 * 24 * HOUR), AT), '3d ago');
+});
+
+test('ageLabel does not report a negative age', () => {
+  // Phones and servers disagree about the time by a few seconds routinely. "in -1m" would look
+  // like a bug to whoever is working the queue.
+  assert.equal(ageLabel(new Date(AT + 30 * 1000).toISOString(), AT), 'just now');
+});
+
+test('ageLabel and waitLevel survive a missing timestamp', () => {
+  // Never worth throwing inside the queue render over a row with a bad date.
+  assert.equal(ageLabel(undefined, AT), '');
+  assert.equal(ageLabel('not a date', AT), '');
+  assert.equal(waitLevel(undefined, AT), '');
+});
+
+test('waitLevel escalates at two hours and again at six', () => {
+  assert.equal(waitLevel(ago(0), AT), '');
+  assert.equal(waitLevel(ago(WAIT_WARN_MS - MIN), AT), '', 'just under two hours is normal pace');
+  assert.equal(waitLevel(ago(WAIT_WARN_MS), AT), 'warn', 'the boundary counts as reached');
+  assert.equal(waitLevel(ago(5 * HOUR), AT), 'warn');
+  assert.equal(waitLevel(ago(WAIT_LATE_MS), AT), 'late');
+  assert.equal(waitLevel(ago(2 * 24 * HOUR), AT), 'late', 'and stays late, not something worse');
 });
 
 test('shop supplies bill only when the profile charges them', () => {

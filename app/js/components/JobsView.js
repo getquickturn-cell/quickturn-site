@@ -11,6 +11,7 @@
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { loadMedia } from '../cloud.js';
+import { ageLabel, waitLevel } from '../core.js';
 import { money } from '../core.js';
 
 export default {
@@ -95,6 +96,22 @@ export default {
       month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
     });
 
+    // Both, not one or the other: the age is what tells you to act, and the timestamp is what you
+    // repeat back to a mechanic asking when he sent it. Reading state.now rather than Date.now()
+    // so these re-render as the clock moves.
+    const age = (iso) => ageLabel(iso, state.now);
+    const level = (iso) => waitLevel(iso, state.now);
+
+    /** The worst wait in a mechanic's group, so a collapsed group still shows its urgency. */
+    const groupLevel = (group) => {
+      const levels = group.messages.map((m) => level(m.received_at));
+      if (levels.includes('late')) return 'late';
+      if (levels.includes('warn')) return 'warn';
+      return '';
+    };
+
+    const stats = computed(() => store.waitingStats());
+
     const toggle = (id) => {
       state.queueError = '';
       const at = state.selectedMessages.indexOf(id);
@@ -164,7 +181,7 @@ export default {
       startNewFor: () => store.startNewFor(state.queueFilter),
       refreshing, refresh, when, money, toggle, selectGroup,
       openInvoiceTexts, toggleInvoiceTexts, shots, photoCount, voiceCount, attachLabel,
-      togglePhotos, dataUrl,
+      togglePhotos, dataUrl, age, level, groupLevel, stats,
       messagesFor: store.messagesFor,
       clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
@@ -182,7 +199,7 @@ export default {
           <nav class="tabs">
             <button class="tab-btn" :class="{ on: state.queueTab === 'waiting' }" @click="go('waiting')">
               Jobs waiting
-              <span v-if="waiting.length" class="count">{{ waiting.length }}</span>
+              <span v-if="stats.count" class="count" :class="stats.late ? 'late' : ''">{{ stats.count }}</span>
             </button>
             <button class="tab-btn" :class="{ on: state.queueTab === 'invoices' }" @click="go('invoices')">
               Invoices
@@ -211,6 +228,20 @@ export default {
 
         <p v-if="state.queueError" class="note warn">{{ state.queueError }}</p>
 
+        <!-- Shown on every tab, not just the waiting one: the whole point is to be seen by
+             somebody who is looking at something else. -->
+        <p v-if="stats.late" class="note warn wait-banner">
+          <b>{{ stats.late }} job{{ stats.late > 1 ? 's' : '' }} waiting over 6 hours.</b>
+          The oldest came in {{ stats.oldestLabel }}. Every mechanic who texts is told their
+          invoice is coming shortly.
+        </p>
+        <p v-else-if="stats.warn" class="note wait-banner">
+          {{ stats.warn }} job{{ stats.warn > 1 ? 's' : '' }} waiting over 2 hours — oldest
+          {{ stats.oldestLabel }}.
+        </p>
+
+
+
         <p v-if="!state.signedIn" class="note">Sign in to see texts from mechanics.</p>
 
         <!-- Waiting and Archived both list messages; only the empty state and actions differ. -->
@@ -228,6 +259,9 @@ export default {
                :class="{ locked: locked(group) }">
             <div class="job-group-head">
               <button class="btn link strong" @click="selectGroup(group)">{{ group.name }}</button>
+              <span v-if="groupLevel(group)" class="tag" :class="groupLevel(group)">
+                {{ groupLevel(group) === 'late' ? 'waiting over 6h' : 'waiting over 2h' }}
+              </span>
               <span v-if="!group.known" class="tag warn">{{ group.phone }} — not set up</span>
               <span v-if="locked(group)" class="scope">Tap the name to switch to these</span>
             </div>
@@ -237,7 +271,12 @@ export default {
                 <input type="checkbox" :checked="state.selectedMessages.includes(m.id)"
                        :disabled="locked(group)" @change="toggle(m.id)">
                 <span class="msg-body">
-                  <span class="msg-when">{{ when(m.received_at) }}</span>
+                  <span class="msg-when">
+                    {{ when(m.received_at) }}
+                    <!-- The age is what tells you to act; the timestamp is what you repeat back
+                         to a mechanic asking when he sent it. Both, so neither is a calculation. -->
+                    <span class="msg-age" :class="level(m.received_at)">{{ age(m.received_at) }}</span>
+                  </span>
                   <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
                   <span v-if="(m.media || []).length" class="tag">
                     {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
@@ -308,7 +347,12 @@ export default {
             <div v-if="openInvoiceTexts === inv.id" class="sub">
               <div v-for="m in messagesFor(inv.id)" :key="m.id" class="msg">
                 <span class="msg-body">
-                  <span class="msg-when">{{ when(m.received_at) }}</span>
+                  <span class="msg-when">
+                    {{ when(m.received_at) }}
+                    <!-- The age is what tells you to act; the timestamp is what you repeat back
+                         to a mechanic asking when he sent it. Both, so neither is a calculation. -->
+                    <span class="msg-age" :class="level(m.received_at)">{{ age(m.received_at) }}</span>
+                  </span>
                   <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
                   <span v-if="(m.media || []).length" class="tag">
                     {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
