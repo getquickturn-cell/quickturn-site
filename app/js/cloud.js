@@ -381,9 +381,11 @@ export async function draft({ notes, images, messageIds }) {
     messageIds: messageIds || [],
   });
   if (!ok || !data.draft) {
-    return { ok: false, error: data.error || 'Drafting failed. Try again.' };
+    // `heard` comes back on failure too: a memo that transcribed to nothing is the likeliest
+    // reason a draft failed, and that is worth showing rather than guessing at.
+    return { ok: false, error: data.error || 'Drafting failed. Try again.', heard: data.heard || [] };
   }
-  return { ok: true, draft: data.draft };
+  return { ok: true, draft: data.draft, heard: data.heard || [] };
 }
 
 /**

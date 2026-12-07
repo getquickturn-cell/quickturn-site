@@ -25,6 +25,7 @@ export default {
     const notes = ref('');
     const showTruck = ref(false);
     const showDrafting = ref(false);
+    const showHeard = ref(false);
 
     // The mechanic this invoice bills as, which is whoever sent the texts behind it -- not
     // whoever the header picker is showing.
@@ -83,7 +84,7 @@ export default {
     }
 
     return {
-      state, notes, showTruck, showDrafting, draftingOpen, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
+      state, notes, showTruck, showDrafting, draftingOpen, showHeard, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
       money, num, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
@@ -127,6 +128,17 @@ export default {
           <b>Confirm with the mechanic:</b>
           <ul><li v-for="(q, i) in state.questions" :key="i">{{ q }}</li></ul>
         </div>
+
+        <!-- The words the invoice was drafted from. A number misheard in a noisy shop becomes a
+             wrong amount, and this is the only place that is visible. -->
+        <template v-if="state.heard.length">
+          <button class="btn link" @click="showHeard = !showHeard">
+            {{ showHeard ? 'Hide' : 'Show' }} what QuickTurn heard
+          </button>
+          <div v-if="showHeard" class="note heard">
+            <p v-for="(line, i) in state.heard" :key="i">{{ line }}</p>
+          </div>
+        </template>
       </div>
 
       <!-- Open by default on an empty invoice, a click away once there is one. -->

@@ -55,6 +55,15 @@ export const state = reactive({
 
   photos: [],
   questions: [],
+  /**
+   * What QuickTurn read from the texts, voice memos included, exactly as Claude received it.
+   *
+   * Kept because a wrong invoice drafted from a voice memo has two possible causes -- the
+   * transcriber misheard, or the model misread a correct transcript -- and without this there
+   * is no way to tell them apart. It is also the only way to see that transcription works
+   * at all.
+   */
+  heard: [],
 
   signedIn: cloud.signedIn(),
   email: (cloud.currentSession() || {}).email || '',
@@ -436,6 +445,7 @@ export function startNew() {
   state.editingId = null;
   state.photos = [];
   state.questions = [];
+  state.heard = [];
   state.draftMessageIds = [];
   state.selectedMessages = [];
   state.sendStatus = '';
@@ -467,6 +477,7 @@ export function openInvoice(id) {
   state.draftProfileId = inv.profileId;
   if (state.profiles.some((p) => p.id === inv.profileId)) state.currentId = inv.profileId;
   state.questions = [];
+  state.heard = [];
   state.photos = [];
   state.sendStatus = '';
   state.view = 'review';
@@ -740,11 +751,16 @@ export async function draftWithAI(notes = '') {
     const result = await cloud.draft({
       notes, images: state.photos, messageIds: state.draftMessageIds,
     });
-    if (!result.ok) { toast(result.error); return; }
+    if (!result.ok) {
+      state.heard = result.heard || [];
+      toast(result.error);
+      return;
+    }
 
     const merged = mergeDraft(state.draft, result.draft);
     state.draft = merged.job;
     state.questions = merged.questions;
+    state.heard = result.heard || [];
     persist();
     state.view = 'review';
     toast(merged.questions.length
@@ -796,6 +812,7 @@ export async function draftFromSelected() {
   state.draftMessageIds = messages.map((m) => m.id);
   state.photos = [];
   state.questions = [];
+  state.heard = [];
   state.sendStatus = '';
   await draftWithAI('');
 }

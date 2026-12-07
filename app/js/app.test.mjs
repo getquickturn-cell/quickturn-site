@@ -173,6 +173,7 @@ function fresh() {
   store.state.draftMessageIds = [];
   store.state.photos = [];
   store.state.questions = [];
+  store.state.heard = [];
   store.state.signedIn = false;
   store.state.queueFilter = 'all';
   store.state.cloudStatus = '';
@@ -944,6 +945,19 @@ test('a text from a helper\'s phone reaches the right mechanic', () => {
 
   store.state.queueFilter = p.id;
   assert.deepEqual(store.waitingMessages().map((m) => m.id), [1, 2]);
+});
+
+test('starting a new job forgets what was heard on the last one', () => {
+  // The transcript explains the invoice in front of you. Left behind, it would explain a
+  // different job, which is worse than showing nothing.
+  fresh();
+  store.state.heard = ['[Voice memo transcript]: replaced the turbo actuator'];
+  store.state.questions = ['Who paid for the part?'];
+
+  store.startNew();
+
+  assert.deepEqual(store.state.heard, []);
+  assert.deepEqual(store.state.questions, []);
 });
 
 test('an offline store never calls the cloud', async () => {
