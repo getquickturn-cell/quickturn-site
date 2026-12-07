@@ -20,6 +20,11 @@ create table if not exists public.mechanics (
 alter table public.mechanics add column if not exists sms_phone2 text;
 alter table public.mechanics add column if not exists sms_phone3 text;
 
+-- What a voice memo actually said, written back when it is transcribed. Kept so the queue can
+-- show the words without drafting the invoice again, and so voice accuracy can be judged
+-- against what was heard rather than guessed at.
+alter table public.inbound_messages add column if not exists transcript text;
+
 -- One index per column; the lookup is an OR of three equalities.
 create index if not exists mechanics_sms_phone_idx  on public.mechanics (sms_phone);
 create index if not exists mechanics_sms_phone2_idx on public.mechanics (sms_phone2);

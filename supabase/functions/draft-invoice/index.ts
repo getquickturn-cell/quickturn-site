@@ -279,10 +279,16 @@ async function fetchMedia(body: Record<string, unknown>, supaUrl: string): Promi
   const tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
 
   const images: { media_type: string; data: string }[] = [];
+  const audio: { media_type: string; data: string }[] = [];
   for (const m of media) {
     const type = String(m.content_type ?? "");
-    if (!type.startsWith("image/")) continue;
-    if (images.length >= MAX_IMAGES) break;
+    // Audio as well as photos: a mechanic's voice memo is the job description, and the person
+    // checking the invoice should be able to hear it rather than trust a transcript alone.
+    const isAudio = type.startsWith("audio/") || type === "video/3gpp" || type === "video/mp4";
+    if (!type.startsWith("image/") && !isAudio) continue;
+    // Skip, not break: a voice memo listed after the photo cap is the job description itself,
+    // and stopping here would silently drop it.
+    if (!isAudio && images.length >= MAX_IMAGES) continue;
 
     // The media link names the Twilio account it belongs to; use that account ID with our token.
     const urlSid = String(m.url ?? "").match(/Accounts\/(AC[0-9a-f]{32})/i)?.[1] ?? "";
@@ -297,11 +303,11 @@ async function fetchMedia(body: Record<string, unknown>, supaUrl: string): Promi
       if (bytes.length > 3_700_000) continue;
       let bin = "";
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      images.push({ media_type: type, data: btoa(bin) });
+      (isAudio ? audio : images).push({ media_type: type, data: btoa(bin) });
     } catch (_) { /* skip unreadable media */ }
   }
 
-  return json({ images });
+  return json({ images, audio });
 }
 
 /** Base64 of a UTF-8 string. btoa alone throws on anything outside Latin-1, and a customer
@@ -461,6 +467,7 @@ Deno.serve(async (req) => {
       if (rows[0]?.received_at) sentOn = localDate(Date.parse(rows[0].received_at));
       for (const row of rows) {
         if (row.body) texts.push(row.body);
+        const saidHere: string[] = [];
         for (const m of (row.media ?? [])) {
           const type = String(m.content_type ?? "");
           // The media link names the Twilio account it belongs to; use that account ID with our auth token.
@@ -471,6 +478,7 @@ Deno.serve(async (req) => {
           if (type.startsWith("audio/") || type === "video/3gpp" || type === "video/mp4") {
             // Voice memo: transcribe with Deepgram, then treat it as notes.
             const said = await transcribe(m.url, type, twAuth);
+            if (said) saidHere.push(said);
             texts.push(said ? `[Voice memo transcript]: ${said}` : "[A voice memo couldn't be transcribed. Ask the mechanic to resend it or type the key details.]");
             continue;
           }
@@ -494,6 +502,17 @@ Deno.serve(async (req) => {
             let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
             images.push({ media_type: type, data: btoa(bin) });
           } catch (_) { /* skip unreadable media */ }
+        }
+
+        // Keep what was said on the message itself. Transcription happened here and nowhere
+        // else, so without this the words exist only inside this one response -- the queue
+        // could never show them again, and nothing could be checked after the fact.
+        if (saidHere.length) {
+          await fetch(`${supaUrl}/rest/v1/inbound_messages?id=eq.${row.id}`, {
+            method: "PATCH",
+            headers: { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json", Prefer: "return=minimal" },
+            body: JSON.stringify({ transcript: saidHere.join("\n") }),
+          }).catch((e) => console.error("Could not save transcript", String(e)));
         }
       }
       heard = texts;

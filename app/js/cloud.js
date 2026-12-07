@@ -311,7 +311,7 @@ export async function pull(state) {
  * handful of jobs a day — the whole table is smaller than a single page of results.
  */
 export const loadInbox = () => rest(
-  'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status,invoice_id'
+  'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status,invoice_id,transcript'
   + '&order=received_at.desc&limit=400',
 );
 
@@ -389,16 +389,16 @@ export async function draft({ notes, images, messageIds }) {
 }
 
 /**
- * A message's photo attachments, as data the browser can render.
+ * A message's attachments -- photos and voice memos -- as data the browser can render.
  *
- * Fetched on demand rather than with the queue: these are full-size phone photos, and pulling
- * every one for every waiting job would make opening the queue slow for the sake of pictures
- * nobody has asked to see.
+ * Fetched on demand rather than with the queue: these are full-size phone photos and recordings,
+ * and pulling every one for every waiting job would make opening the queue slow for the sake of
+ * attachments nobody has asked to see.
  */
 export async function loadMedia(messageId) {
   const { ok, data } = await callFunction({ action: 'media', messageId });
-  if (!ok) return { ok: false, error: data.error || 'Could not load the photos.' };
-  return { ok: true, images: data.images || [] };
+  if (!ok) return { ok: false, error: data.error || 'Could not load the attachments.' };
+  return { ok: true, images: data.images || [], audio: data.audio || [] };
 }
 
 /**

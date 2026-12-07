@@ -111,28 +111,42 @@ export default {
     };
 
     /**
-     * Receipt photos, fetched one message at a time when asked for.
+     * Attachments -- receipt photos and voice memos -- fetched one message at a time when asked for.
      *
-     * Twilio's media URLs need Basic auth, so the browser cannot load them directly — the edge
-     * function hands back the bytes. They are full-size phone photos, so nothing is fetched
-     * until somebody wants to look at one.
+     * Twilio's media URLs need Basic auth, so the browser cannot load them directly: the edge
+     * function hands back the bytes. They are full-size phone photos and recordings, so nothing
+     * is fetched until somebody wants to see or hear one.
      */
     const shots = ref({});
 
-    const photoCount = (m) =>
-      (m.media || []).filter((x) => String(x.content_type || '').startsWith('image/')).length;
+    const typesOf = (m) => (m.media || []).map((x) => String(x.content_type || ''));
+    const photoCount = (m) => typesOf(m).filter((t) => t.startsWith('image/')).length;
+    const voiceCount = (m) => typesOf(m).filter(
+      (t) => t.startsWith('audio/') || t === 'video/3gpp' || t === 'video/mp4',
+    ).length;
+
+    /** Says what is actually attached, so the button is not a guess about what opening it gives. */
+    const attachLabel = (m) => {
+      const parts = [];
+      const photos = photoCount(m);
+      const voice = voiceCount(m);
+      if (photos) parts.push(`${photos} photo${photos > 1 ? 's' : ''}`);
+      if (voice) parts.push(`${voice} voice memo${voice > 1 ? 's' : ''}`);
+      return parts.join(' and ');
+    };
 
     async function togglePhotos(m) {
       const open = shots.value[m.id];
       if (open) { delete shots.value[m.id]; shots.value = { ...shots.value }; return; }
 
-      shots.value = { ...shots.value, [m.id]: { loading: true, images: [], error: '' } };
+      shots.value = { ...shots.value, [m.id]: { loading: true, images: [], audio: [], error: '' } };
       const result = await loadMedia(m.id);
       shots.value = {
         ...shots.value,
         [m.id]: {
           loading: false,
           images: result.ok ? result.images : [],
+          audio: result.ok ? result.audio : [],
           error: result.ok ? '' : result.error,
         },
       };
@@ -149,7 +163,8 @@ export default {
       mechanics, setFilter,
       startNewFor: () => store.startNewFor(state.queueFilter),
       refreshing, refresh, when, money, toggle, selectGroup,
-      openInvoiceTexts, toggleInvoiceTexts, shots, photoCount, togglePhotos, dataUrl,
+      openInvoiceTexts, toggleInvoiceTexts, shots, photoCount, voiceCount, attachLabel,
+      togglePhotos, dataUrl,
       messagesFor: store.messagesFor,
       clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
@@ -227,18 +242,28 @@ export default {
                   <span v-if="(m.media || []).length" class="tag">
                     {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
                   </span>
+
+                  <!-- What a voice memo actually said. This is the text the invoice gets drafted
+                       from, so it belongs beside the message, not buried in the review screen. -->
+                  <span v-if="m.transcript" class="msg-said">“{{ m.transcript }}”</span>
                 </span>
               </label>
 
               <!-- Outside the label on purpose: inside it, clicking would tick the checkbox. -->
-              <div v-if="photoCount(m)" class="msg-photos">
+              <div v-if="photoCount(m) || voiceCount(m)" class="msg-photos">
                 <button class="btn link" @click="togglePhotos(m)">
-                  {{ shots[m.id] ? 'Hide' : 'View' }}
-                  {{ photoCount(m) }} photo{{ photoCount(m) > 1 ? 's' : '' }}
+                  {{ shots[m.id] ? 'Hide' : 'Open' }} {{ attachLabel(m) }}
                 </button>
 
                 <span v-if="shots[m.id] && shots[m.id].loading" class="spinner" aria-hidden="true"></span>
                 <p v-if="shots[m.id] && shots[m.id].error" class="note warn">{{ shots[m.id].error }}</p>
+
+                <!-- The recording itself. A transcript can mishear a number; this is the only way
+                     to check one against what the mechanic actually said. -->
+                <div v-if="shots[m.id] && shots[m.id].audio.length" class="voices">
+                  <audio v-for="(clip, i) in shots[m.id].audio" :key="i"
+                         class="voice" controls preload="none" :src="dataUrl(clip)"></audio>
+                </div>
 
                 <div v-if="shots[m.id] && shots[m.id].images.length" class="shots">
                   <a v-for="(img, i) in shots[m.id].images" :key="i"

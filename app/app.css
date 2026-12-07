@@ -895,3 +895,20 @@ input.code { max-width: 300px; }
 
   @page { margin: 16mm; }
 }
+
+/* The transcript of a voice memo, under the message it came from. Quoted and set apart from the
+   app's own writing, because these are somebody's words and a wrong one becomes a wrong invoice. */
+.msg-said {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+  font-style: italic;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+/* Players sit one per line: a message can carry more than one memo, and a row of them would make
+   it unclear which is which. */
+.voices { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.voice { width: 100%; max-width: 420px; height: 38px; }
