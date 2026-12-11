@@ -219,7 +219,8 @@ export default {
                          to a mechanic asking when he sent it. Both, so neither is a calculation. -->
                     <span class="msg-age" :class="level(m.received_at)">{{ age(m.received_at) }}</span>
                   </span>
-                  <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
+                  <span v-if="m.body" class="msg-text">{{ m.body }}</span>
+                  <span v-else-if="!(m.media || []).length" class="msg-text muted">(no text)</span>
                   <span v-if="(m.media || []).length" class="tag">
                     {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
                   </span>
@@ -227,8 +228,12 @@ export default {
               </label>
 
               <!-- Outside the label on purpose: inside it, clicking would tick the checkbox,
-                   and selecting a line of the transcript to read it would too. -->
-              <SourceMessages :messages="[m]" />
+                   and selecting a line of the transcript to read it would too.
+                   Indented to land under the text above, not the checkbox beside it.
+                   body-shown: the text itself is already printed above, in msg-text. -->
+              <div class="msg-extra">
+                <SourceMessages :messages="[m]" body-shown />
+              </div>
             </div>
           </div>
         </template>
@@ -263,14 +268,18 @@ export default {
             </button>
 
             <div v-if="openInvoiceTexts === inv.id" class="sub">
-              <div v-for="m in messagesFor(inv.id)" :key="m.id" class="msg">
+              <div v-for="m in messagesFor(inv.id)" :key="m.id" class="msg-row">
                 <span class="msg-body">
                   <!-- No age here. This invoice has gone out, so nothing about it is waiting
                        and a red "6h" would read as an alarm about finished work. -->
                   <span class="msg-when">{{ when(m.received_at) }}</span>
-                  <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
+                  <span v-if="m.body" class="msg-text">{{ m.body }}</span>
+                  <span v-else-if="!(m.media || []).length" class="msg-text muted">(no text)</span>
+                  <span v-if="(m.media || []).length" class="tag">
+                    {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
+                  </span>
                 </span>
-                <SourceMessages :messages="[m]" />
+                <SourceMessages :messages="[m]" body-shown />
               </div>
             </div>
           </div>

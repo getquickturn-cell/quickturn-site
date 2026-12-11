@@ -19,6 +19,13 @@ export default {
     messages: { type: Array, default: () => [] },
     /** The queue already prints the time above each row; the review screen has no other clue. */
     showWhen: { type: Boolean, default: false },
+    /**
+     * The caller already printed the typed text itself (the queue shows it next to its own
+     * checkbox, so tapping it can toggle selection). Without this, every message with typed
+     * text was shown twice -- once there, once again here -- which is confusing on its own and
+     * doubly so for a team scanning the queue for a specific phrase.
+     */
+    bodyShown: { type: Boolean, default: false },
   },
 
   setup() {
@@ -77,18 +84,20 @@ export default {
       <div v-for="m in messages" :key="m.id" class="source">
         <p v-if="showWhen" class="source-when">{{ when(m.received_at) }}</p>
 
-        <p v-if="m.body" class="source-text">{{ m.body }}</p>
+        <!-- Skipped when the caller already printed this (see bodyShown doc above) -- never both. -->
+        <p v-if="m.body && !bodyShown" class="source-text">{{ m.body }}</p>
 
-        <!-- The whole transcript, never clipped. A number misheard in a noisy shop becomes a
-             wrong amount, and reading it against the invoice is the only way to catch that. -->
+        <!-- The whole transcript, never clipped, and set apart as somebody's own words rather
+             than the app's: a number misheard in a noisy shop becomes a wrong amount, and
+             reading it against the invoice is the only way to catch that. -->
         <div v-if="m.transcript" class="said">
           <p class="said-label">What the voice memo said</p>
           <p class="said-text">{{ m.transcript }}</p>
         </div>
 
-        <div v-if="photoCount(m) || voiceCount(m)" class="msg-photos">
+        <div v-if="photoCount(m) || voiceCount(m)" class="attachments">
           <button class="btn link" @click="toggle(m)">
-            {{ open[m.id] ? 'Hide' : 'Open' }} {{ attachLabel(m) }}
+            {{ open[m.id] ? 'Hide' : 'Show' }} {{ attachLabel(m) }}
           </button>
 
           <span v-if="open[m.id] && open[m.id].loading" class="spinner" aria-hidden="true"></span>
