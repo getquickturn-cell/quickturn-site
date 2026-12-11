@@ -194,7 +194,7 @@ export default {
             <input v-model="profile.nextNumber" inputmode="numeric" @input="touch">
           </label>
         </div>
-        <label>How to pay <span class="opt">printed on every invoice</span>
+        <label>How to pay <span class="opt">optional — printed on the invoice when filled in</span>
           <textarea v-model="profile.payInstructions" rows="2" @input="touch"
                     placeholder="Zelle to 555-0100, or check to Smith Diesel LLC."></textarea>
         </label>

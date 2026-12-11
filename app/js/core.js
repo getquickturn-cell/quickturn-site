@@ -388,9 +388,10 @@ export function missingBusiness(profile) {
   if (!has(profile.email)) {
     missing.push('an email address for the CSV');
   }
-  if (!has(profile.payInstructions)) {
-    missing.push('how the customer pays');
-  }
+  // How the customer pays is deliberately NOT required. Payments are not part of the MVP, so an
+  // invoice that does not say how to pay is still a finished invoice -- the mechanic chases the
+  // money the way they always have. It stays on the profile for anyone who wants it printed, and
+  // the invoice omits the section when it is blank.
 
   // Only the labour rate. A mechanic may genuinely not charge for drive time, a road call,
   // supplies, markup or tax -- zero is a real answer for each of those. Zero labour is not:

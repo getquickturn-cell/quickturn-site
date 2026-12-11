@@ -532,7 +532,6 @@ test('missingBusiness() names what makes an invoice unusable to a customer', () 
     "the mechanic's business name",
     'a phone number or email so the customer can reach them',
     'an email address for the CSV',
-    'how the customer pays',
   ], 'a brand-new profile is not ready to invoice anyone');
 
   const ready = {
@@ -540,9 +539,13 @@ test('missingBusiness() names what makes an invoice unusable to a customer', () 
     businessName: 'Smith Diesel',
     phone: '(303) 555-1234',
     email: 'bud@smithdiesel.com',
-    payInstructions: 'Check to Smith Diesel LLC',
   };
   assert.deepEqual(missingBusiness(ready), []);
+
+  // Payments are not part of the MVP, so an invoice that does not say how to pay is still a
+  // finished invoice. The field stays for mechanics who want it printed.
+  assert.deepEqual(missingBusiness({ ...ready, payInstructions: '' }), [],
+    'no payment instructions must never stop an invoice going out');
 
   // Two different jobs for two different addresses: the first is how a customer reaches the
   // mechanic, the second is where the QuickBooks CSV goes. An email satisfies both; a phone
