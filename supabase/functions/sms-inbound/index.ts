@@ -7,6 +7,7 @@
 //
 // Secrets (Edge Functions > Secrets):
 //   TWILIO_AUTH_TOKEN   from the Twilio console (used to verify requests really come from Twilio)
+//   TWILIO_ACCOUNT_SID  only needed to text the team on a new job -- see sendTeamAlert below
 // Provided automatically: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 
 // Find a secret even if it was saved with spaces, different capitals, or a small typo.
@@ -30,6 +31,63 @@ function normalizePhone(p: string): string {
   if (d.length === 10) return "+1" + d;
   if (d.length === 11 && d.startsWith("1")) return "+" + d;
   return p.startsWith("+") ? "+" + d : d;
+}
+
+/**
+ * Text the team that a job came in, if that is turned on in Settings.
+ *
+ * Settings live in `app_settings`, one row keyed `app`, read fresh on every text rather than
+ * cached -- this function is a different process from the browser, so a toggle flipped in the
+ * app has no other way to reach it. Reading it is one more fetch per text, which at pilot volume
+ * (five mechanics, a handful of jobs a day) costs nothing worth avoiding.
+ *
+ * Every number alerted independently, with its own try/catch: a typo'd number failing to send
+ * must not stop a good one from being texted, and one failure should not look like a config
+ * problem with the whole feature.
+ */
+async function sendTeamAlert(
+  supaUrl: string, headers: Record<string, string>, what: string, mechName: string | null, from: string,
+) {
+  try {
+    const r = await fetch(`${supaUrl}/rest/v1/app_settings?select=data&id=eq.app&limit=1`, { headers });
+    if (!r.ok) return; // table may not exist yet -- nothing to alert, nothing to crash
+    const row = (await r.json())[0];
+    const data = row?.data ?? {};
+    if (!data.notifyOnNewJob) return;
+
+    const numbers: string[] = (Array.isArray(data.notifyNumbers) ? data.notifyNumbers : [])
+      .map((n: unknown) => normalizePhone(String(n ?? "")))
+      .filter((n: string) => /^\+1\d{10}$/.test(n));
+    if (!numbers.length) return;
+
+    const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
+    const token = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
+    if (!sid || !token) {
+      console.error("Cannot text the team: TWILIO_ACCOUNT_SID or TWILIO_AUTH_TOKEN missing");
+      return;
+    }
+
+    const who = mechName || `an unrecognized number (${from})`;
+    const body = `QuickTurn: New job from ${who}. Got ${what}. Open the app to see it.`;
+
+    await Promise.all(numbers.map(async (to) => {
+      try {
+        const form = new URLSearchParams({ To: to, Body: body,
+          MessagingServiceSid: secret("TWILIO_MESSAGING_SERVICE_SID") || "MG4be66452cab58c2fb7ac51a0ca8f0c0e" });
+        const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+          method: "POST",
+          headers: { Authorization: "Basic " + btoa(`${sid}:${token}`), "Content-Type": "application/x-www-form-urlencoded" },
+          body: form,
+        });
+        if (!tw.ok) console.error("Team alert failed", to, tw.status, await tw.text());
+      } catch (e) {
+        console.error("Team alert failed", to, e);
+      }
+    }));
+  } catch (e) {
+    // Never let the team alert take down the mechanic's own acknowledgement.
+    console.error("sendTeamAlert", e);
+  }
 }
 
 async function validTwilioSignature(url: string, params: URLSearchParams, signature: string, token: string) {
@@ -78,7 +136,7 @@ Deno.serve(async (req) => {
     // number", so it uses the simplest query that can be verified by reading it.
     const enc = encodeURIComponent(from);
     const match = `or=(sms_phone.eq.${enc},sms_phone2.eq.${enc},sms_phone3.eq.${enc})`;
-    const m = await fetch(`${supaUrl}/rest/v1/mechanics?select=id&${match}&limit=1`, { headers });
+    const m = await fetch(`${supaUrl}/rest/v1/mechanics?select=id,data&${match}&limit=1`, { headers });
     const mech = m.ok ? (await m.json())[0] : null;
 
     // The last text we already have from this number. One query answers two questions: is this
@@ -132,6 +190,15 @@ Deno.serve(async (req) => {
     const hasAudio = media.some((x) => /^audio\/|^video\/(3gpp|mp4)/.test(x.content_type));
     const what = hasAudio ? "your voice memo" : (media.length && !typed ? "your photo" : "your job notes");
     const gotJob = !!(typed || media.length) && !isDone && !isHelp;
+
+    // Told once per job, same debounce as the mechanic's own acknowledgement, and before any of
+    // the reply branches below -- including the unrecognized-number one, since a job from a
+    // number nobody has set up yet is the job most likely to sit unseen otherwise. Awaited: this
+    // function's response is what tells Twilio the request is finished, so anything fired after
+    // returning might never run.
+    if (newBurst && gotJob) {
+      await sendTeamAlert(supaUrl, headers, what, mech?.data?.businessName ?? null, from);
+    }
 
     // HELP first, and before the unknown-number branch: it is answered for everyone, because the
     // welcome we are required to send promises it to everyone.

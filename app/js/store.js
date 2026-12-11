@@ -8,8 +8,8 @@
 import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
-  ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, calc, compareDraft,
-  correctionSummary, csvFor, missingBusiness, waitLevel,
+  ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, blankSettings, calc, compareDraft,
+  correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
   missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
@@ -81,6 +81,24 @@ export const state = reactive({
    * showing the age it had when it was opened, which is exactly when it matters least.
    */
   now: Date.now(),
+
+  /**
+   * Settings that belong to the team, not to a mechanic: today, whether a new job texts us.
+   *
+   * Cloud-only on purpose -- never written to localStorage. A switch that decides whether the
+   * team gets paged has to mean the same thing in every browser, and a stale local copy pushed
+   * back up on the next save would quietly turn the alerts off for everybody.
+   */
+  settings: blankSettings(),
+  /**
+   * Whether the settings on screen came from the cloud.
+   *
+   * Until they have, the controls are disabled. A toggle rendered from the defaults reads "off"
+   * whether it is off or merely unread, and flipping it on would write that reading back --
+   * which is how an alert list somebody already filled in gets erased by a slow first load.
+   */
+  settingsLoaded: false,
+  settingsError: '',
 
   signedIn: cloud.signedIn(),
   email: (cloud.currentSession() || {}).email || '',
@@ -435,6 +453,7 @@ export async function syncNow() {
       persist();
     }
     await refreshInbox();
+    await refreshSettings();
   } catch (err) {
     console.error(err);
     state.cloudStatus = 'Offline — saved in this browser only';
@@ -449,6 +468,59 @@ export async function refreshInbox() {
   } catch (err) {
     console.error('inbox', err);
   }
+}
+
+/**
+ * When the team settings were last typed into.
+ *
+ * Same reason the profile has one: the background poll runs every minute, and replacing the
+ * numbers wholesale between a keystroke and the debounced save would throw away the digits just
+ * typed. A half-entered number is not worth protecting; a list the poll keeps resetting is
+ * unfillable.
+ */
+let lastSettingsEdit = 0;
+
+/**
+ * Pull the team settings down.
+ *
+ * A failure leaves `settingsLoaded` false, so Settings disables the controls and says why rather
+ * than showing defaults that look like real values. The most likely failure is the one that
+ * cannot be seen from the browser: `app_settings` not created yet, because the schema change was
+ * never pasted into Supabase.
+ */
+export async function refreshSettings() {
+  if (!state.signedIn) return;
+  if (Date.now() - lastSettingsEdit < EDIT_GRACE_MS) return;
+  try {
+    state.settings = readSettings(await cloud.loadSettings());
+    state.settingsLoaded = true;
+    state.settingsError = '';
+  } catch (err) {
+    console.error('settings', err);
+    state.settingsError = 'Could not read the team settings. If this is new, the app_settings '
+      + 'table may not exist yet — run supabase/schema.sql.';
+  }
+}
+
+const settingsTimers = { save: null };
+/** Debounced, because the alert numbers are typed a digit at a time. */
+export function touchSettings() {
+  lastSettingsEdit = Date.now();
+  clearTimeout(settingsTimers.save);
+  settingsTimers.save = setTimeout(
+    () => guard('settings', () => cloud.saveSettings(state.settings)), 700,
+  );
+}
+
+export function addNotifyNumber() {
+  state.settings.notifyNumbers.push('');
+  // No save: an empty row is a place to type, not a setting. Saved by the first keystroke.
+  lastSettingsEdit = Date.now();
+}
+
+export function removeNotifyNumber(i) {
+  state.settings.notifyNumbers.splice(i, 1);
+  touchSettings();
 }
 
 /**

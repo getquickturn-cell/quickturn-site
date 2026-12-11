@@ -128,6 +128,23 @@ alter table public.draft_reviews enable row level security;
 drop policy if exists "team all draft reviews" on public.draft_reviews;
 create policy "team all draft reviews" on public.draft_reviews for all to authenticated using (true) with check (true);
 
+-- Settings that belong to the team, not to one mechanic -- today, just whether a new job texts
+-- the team and which numbers it texts. One row (id = 'app') rather than one per user: it is a
+-- single switch for everyone, not a preference anyone has their own copy of.
+--
+-- Read by sms-inbound with the service role on every text, so a toggle flipped in the app takes
+-- effect on the very next job with no redeploy.
+create table if not exists public.app_settings (
+  id          text primary key default 'app',
+  data        jsonb not null default '{}'::jsonb,   -- { notifyOnNewJob, notifyNumbers: [...] }
+  updated_at  timestamptz not null default now(),
+  updated_by  uuid default auth.uid()
+);
+
+alter table public.app_settings enable row level security;
+drop policy if exists "team all app_settings" on public.app_settings;
+create policy "team all app_settings" on public.app_settings for all to authenticated using (true) with check (true);
+
 -- One index per column; the lookup is an OR of three equalities.
 create index if not exists mechanics_sms_phone_idx  on public.mechanics (sms_phone);
 create index if not exists mechanics_sms_phone2_idx on public.mechanics (sms_phone2);

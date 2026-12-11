@@ -14,6 +14,7 @@ import {
   money, normPhone, num, pricesInProse, smsPhonesOf, today,
   compareDraft, correctionSummary,
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
+  readSettings, blankSettings, alertNumbers,
 } from './core.js';
 
 /** The default rates a new mechanic starts with. */
@@ -618,4 +619,31 @@ test('csvFor() handles a blank date and a profile with no terms', () => {
   }], () => ({ ...RATES, terms: '' }));
   const row = csv.split('\r\n')[1];
   assert.ok(row.includes('"","","Due on receipt"'), 'terms falls back rather than importing blank');
+});
+
+test('blankSettings() starts off with nothing to text', () => {
+  const s = blankSettings();
+  assert.equal(s.notifyOnNewJob, false);
+  assert.deepEqual(s.notifyNumbers, []);
+});
+
+test('readSettings() copes with whatever shape the cloud column actually holds', () => {
+  assert.deepEqual(readSettings(null), blankSettings(), 'a brand new row, or none at all');
+  assert.deepEqual(readSettings({}), blankSettings(), 'a row nobody has saved into yet');
+  assert.deepEqual(
+    readSettings({ notifyOnNewJob: true, notifyNumbers: ['(303) 555-0100', 2] }),
+    { notifyOnNewJob: true, notifyNumbers: ['(303) 555-0100', '2'] },
+    'every entry is coerced to a string so the input it is bound to never chokes on a number',
+  );
+  assert.deepEqual(
+    readSettings({ notifyOnNewJob: 'yes', notifyNumbers: 'not an array' }),
+    { notifyOnNewJob: true, notifyNumbers: [] },
+    'a malformed column degrades to the safe default rather than throwing',
+  );
+});
+
+test('alertNumbers() only hands back numbers Twilio would actually accept', () => {
+  const s = { notifyNumbers: ['(303) 555-0100', '555-0100', '', 'not a phone', '13035550100'] };
+  assert.deepEqual(alertNumbers(s), ['+13035550100'],
+    'a real ten-digit number survives once, a half-typed one and text do not');
 });

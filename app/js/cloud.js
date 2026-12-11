@@ -283,6 +283,27 @@ export const saveDraftReview = (row) => rest('draft_reviews', {
   body: JSON.stringify([row]),
 });
 
+/**
+ * The team's own settings, in a single row keyed `app`.
+ *
+ * One row rather than a column on `mechanics`, because these are decisions about how QuickTurn
+ * is staffed and not about any one mechanic. `sms-inbound` reads the same row with the service
+ * role when a text lands, so what Settings shows and what actually gets texted cannot drift.
+ *
+ * Returns null when the row is missing, which is a different thing from settings that are off:
+ * the caller leaves the controls disabled rather than showing a toggle that reads "off" and
+ * would write that reading back over whatever is really stored.
+ */
+export async function loadSettings() {
+  const rows = await rest('app_settings?select=data&id=eq.app&limit=1');
+  const row = Array.isArray(rows) ? rows[0] : null;
+  return row ? (row.data || {}) : null;
+}
+
+export const saveSettings = (data) => upsert('app_settings', [{
+  id: 'app', data, updated_at: new Date().toISOString(),
+}]);
+
 export const remove = (table, id) =>
   rest(`${table}?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
 

@@ -200,6 +200,9 @@ function fresh() {
   store.state.queueFilter = 'all';
   store.state.cloudStatus = '';
   store.state.sendStatus = '';
+  store.state.settings = { notifyOnNewJob: false, notifyNumbers: [] };
+  store.state.settingsLoaded = false;
+  store.state.settingsError = '';
   store.init();
   const p = store.profile();
   p.businessName = 'Smith Diesel';
@@ -654,6 +657,33 @@ test('signing out returns to the queue', () => {
   store.signOut();
   assert.equal(store.state.view, 'jobs',
     'otherwise Settings sits behind the sign-in card and reappears on the next sign-in');
+});
+
+test('addNotifyNumber() and removeNotifyNumber() edit the team alert list', () => {
+  fresh();
+  assert.deepEqual(store.state.settings.notifyNumbers, []);
+
+  store.addNotifyNumber();
+  assert.deepEqual(store.state.settings.notifyNumbers, ['']);
+
+  store.state.settings.notifyNumbers[0] = '(303) 555-0100';
+  store.addNotifyNumber();
+  store.state.settings.notifyNumbers[1] = '(303) 555-0200';
+  assert.deepEqual(store.state.settings.notifyNumbers, ['(303) 555-0100', '(303) 555-0200']);
+
+  store.removeNotifyNumber(0);
+  assert.deepEqual(store.state.settings.notifyNumbers, ['(303) 555-0200'],
+    'removes that row and nothing else shifts unexpectedly');
+});
+
+test('touchSettings() does nothing while signed out', async () => {
+  // Settings are cloud-only (see state.settings doc comment) -- there is nothing to save to
+  // while signed out, and nothing should throw trying.
+  fresh();
+  store.state.settings.notifyOnNewJob = true;
+  store.touchSettings();
+  await new Promise((done) => setTimeout(done, 800));
+  assert.equal(store.state.cloudStatus, '', 'no cloud call was attempted, so no failure either');
 });
 
 test('the inbox splits into waiting, archived, and the texts behind each invoice', () => {

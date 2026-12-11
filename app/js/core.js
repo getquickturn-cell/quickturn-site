@@ -46,6 +46,52 @@ export const normPhone = (v) => {
   return '+' + digits;
 };
 
+// ---------------------------------------------------------------------------
+// Team-wide settings
+// ---------------------------------------------------------------------------
+
+/**
+ * The settings that belong to the team rather than to one mechanic.
+ *
+ * Right now that is one thing: whether a new job texts the team, and which numbers it texts.
+ * Deliberately not part of a profile -- "page us when work comes in" is a decision about how
+ * QuickTurn is staffed, not about what a mechanic charges, and five mechanics would otherwise
+ * mean five copies of it that could disagree.
+ */
+
+/**
+ * A settings object from the cloud, forced into the shape the UI binds to.
+ *
+ * The column is jsonb, written by whichever version of this app was deployed at the time, so
+ * what comes back is not guaranteed to have the fields this version expects. A null where an
+ * array is expected is a blank settings screen rather than a missing setting, so every field is
+ * coerced here and nowhere else.
+ */
+export const readSettings = (data) => {
+  const d = data && typeof data === 'object' ? data : {};
+  return {
+    notifyOnNewJob: !!d.notifyOnNewJob,
+    notifyNumbers: (Array.isArray(d.notifyNumbers) ? d.notifyNumbers : [])
+      .map((n) => String(n == null ? '' : n)),
+  };
+};
+
+export const blankSettings = () => readSettings(null);
+
+/**
+ * The numbers a new-job alert will actually reach.
+ *
+ * Stricter than `normPhone`, which will hand back `+1234567` for a half-typed number. Twilio
+ * rejects that, so a list that merely looks filled in would alert nobody -- and the whole point
+ * of the alert is that somebody finds out. Only a real ten-digit US number survives, and
+ * Settings shows this list back so a number that did not is visible rather than silently gone.
+ */
+export const alertNumbers = (s) => [...new Set(
+  ((s && Array.isArray(s.notifyNumbers)) ? s.notifyNumbers : [])
+    .map(normPhone)
+    .filter((n) => /^\+1\d{10}$/.test(n)),
+)];
+
 export const blankProfile = (id) => ({
   id, businessName: 'New mechanic', ownerName: '', phone: '', email: '', address: '',
   // The numbers this mechanic may text from: their own, a spouse's, a helper's. A text

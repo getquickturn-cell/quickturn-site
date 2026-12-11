@@ -11,7 +11,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { smsPhonesOf } from '../core.js';
+import { alertNumbers, smsPhonesOf } from '../core.js';
 
 export default {
   setup() {
@@ -66,6 +66,18 @@ export default {
     const archivedMechanics = computed(() => store.archivedProfiles());
 
     /**
+     * Which of the alert numbers will actually be texted, shown back the way `smsMatches` is.
+     *
+     * A number is easy to mistype and Twilio rejects anything that is not a real ten digits, so
+     * without this the list would look filled in while alerting nobody -- the one failure the
+     * feature exists to prevent.
+     */
+    const alertsTo = computed(() => alertNumbers(state.settings));
+
+    /** Nothing is editable until the stored settings have arrived. See `settingsLoaded`. */
+    const settingsReady = computed(() => state.signedIn && state.settingsLoaded);
+
+    /**
      * Archiving keeps everything. This used to be a delete, and `invoices.mechanic_id` is
      * declared `on delete cascade`, so it took every invoice that mechanic ever had out of the
      * database with it — including sent ones, for everyone, permanently.
@@ -82,7 +94,10 @@ export default {
 
     return {
       state, profile, smsMatches, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
-      mechanics, pickMechanic, addValue: ADD,
+      mechanics, pickMechanic, addValue: ADD, alertsTo, settingsReady,
+      touchSettings: store.touchSettings,
+      addNotifyNumber: store.addNotifyNumber,
+      removeNotifyNumber: store.removeNotifyNumber,
       restoreProfile: store.restoreProfile,
       touch: store.touchProfile,
       downloadBackup: store.downloadBackup,
@@ -213,6 +228,58 @@ export default {
       </template>
 
       <template v-else>
+      <div class="card">
+        <h2>Text us when a job comes in</h2>
+        <p class="note">
+          With this on, every number below gets a text the moment a mechanic sends a new job, so
+          nobody has to sit watching the queue. Turning it off stops the texts and keeps the list.
+        </p>
+        <p class="note">
+          One text per job, not per message — a mechanic who sends notes and two photos in a
+          row is one job. Jobs from a number that is not set up yet are included, and the text
+          says so: an unrecognised number is the job most likely to be lost.
+        </p>
+
+        <p v-if="state.settingsError" class="note warn">{{ state.settingsError }}</p>
+        <p v-else-if="!state.signedIn" class="note warn">
+          Sign in to change this. It is a team setting, kept in the cloud rather than in this
+          browser, so it means the same thing for everyone.
+        </p>
+
+        <label class="check">
+          <input type="checkbox" v-model="state.settings.notifyOnNewJob"
+                 :disabled="!settingsReady" @change="touchSettings">
+          Text us when a new job arrives
+        </label>
+
+        <p class="note inline sub-head">Numbers to text</p>
+        <div v-for="(entry, i) in state.settings.notifyNumbers" :key="i" class="alert-row">
+          <label class="sr-only" :for="'alert-' + i">Number {{ i + 1 }}</label>
+          <input :id="'alert-' + i" v-model="state.settings.notifyNumbers[i]" inputmode="tel"
+                 placeholder="(385) 438-8995" :disabled="!settingsReady" @input="touchSettings">
+          <button class="btn" :disabled="!settingsReady" @click="removeNotifyNumber(i)">
+            Remove
+          </button>
+        </div>
+        <div class="row wrap">
+          <button class="btn" :disabled="!settingsReady" @click="addNotifyNumber">
+            Add a number
+          </button>
+        </div>
+
+        <p class="note" :class="alertsTo.length && state.settings.notifyOnNewJob ? 'ok' : 'warn'">
+          <template v-if="!state.settings.notifyOnNewJob">
+            Off. New jobs wait in the queue until somebody opens it.
+          </template>
+          <template v-else-if="alertsTo.length">
+            New jobs text {{ alertsTo.join(', ') }}.
+          </template>
+          <template v-else>
+            On, but no number here is a usable ten-digit number, so nobody will be texted.
+          </template>
+        </p>
+      </div>
+
       <div class="card">
         <h2>Mechanics <span class="scope">{{ archivedMechanics.length }} archived</span></h2>
         <p class="note">
