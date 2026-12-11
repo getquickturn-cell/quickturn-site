@@ -38,6 +38,7 @@ const SCHEMA = {
     billContact: { type: "string" },
     billAddress: { type: "string" },
     po: { type: "string", description: "Customer PO number" },
+    noPo: { type: "boolean", description: "True only when the notes explicitly say there is no PO, none is needed, or it's a cash job (e.g. \"no PO\", \"cash job\", \"he doesn't use POs\"). False -- never guessed true -- when the notes simply never bring up a PO; that case needs a person to decide, not the model." },
     date: { type: "string", description: "Job date as YYYY-MM-DD, or empty" },
     unit: { type: "string", description: "Fleet unit / truck number" },
     vehicle: { type: "string", description: "Year make model" },
@@ -78,7 +79,7 @@ const SCHEMA = {
   // with "" or 0 — the prompt tells it to — and anything genuinely missing goes in `questions`
   // rather than being guessed at.
   required: [
-    "billTo", "billContact", "billAddress", "po", "date", "unit", "vehicle", "vin", "mileage",
+    "billTo", "billContact", "billAddress", "po", "noPo", "date", "unit", "vehicle", "vin", "mileage",
     "work", "laborHours", "laborRate", "driveHours", "roadCall", "parts", "extras", "note",
     "questions",
   ],
@@ -99,6 +100,10 @@ Rules:
   If parts are mentioned and the notes do not say who bought them, assume the mechanic did and
   ask in "questions".
 - Convert minutes to hours (40 min = 0.67).
+- Set "noPo" true only when the notes actually say there is no PO, none is needed, or it's a cash
+  job. If the notes simply never mention a PO at all, leave both "po" empty and "noPo" false --
+  silence is not the same as "no PO," and the invoice can't go out either way without a person
+  looking at it, but only a real answer should make that person's job disappear.
 - If something is missing or unclear, leave it empty or 0 and add a short question to "questions".
 - Write "work" in plain, professional language a fleet manager would accept.
 - If the notes say "today" or "yesterday", work out the date from the date the notes were sent (given below).

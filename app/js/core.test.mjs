@@ -526,6 +526,17 @@ test('applyDraft() never mutates the job it was given', () => {
   assert.equal(original.billTo, '', 'the caller decides when to commit the draft');
 });
 
+test('applyDraft() only sets noPo when the AI actually says so, never from silence', () => {
+  // The whole point of noPo: it is a real answer, not a guess from the field being blank. A
+  // draft that just never mentions a PO must leave the human decision in place.
+  assert.equal(applyDraft(blankJob('2026-11-19'), { work: 'Oil change' }).job.noPo, false,
+    'no PO mentioned at all -- still requires a person, not auto-satisfied');
+  assert.equal(applyDraft(blankJob('2026-11-19'), { noPo: true }).job.noPo, true,
+    'the mechanic said there is no PO -- satisfied automatically');
+  assert.equal(applyDraft(job({ noPo: true }), { noPo: false }).job.noPo, true,
+    'a human already answered this -- the AI can never take it back');
+});
+
 test('missingBusiness() names what makes an invoice unusable to a customer', () => {
   // The invoice omits blank profile fields silently, so a half-filled profile produced a bill
   // with a total and no way to pay it or call about it.

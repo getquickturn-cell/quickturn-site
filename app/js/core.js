@@ -497,6 +497,9 @@ export function applyDraft(job, draft) {
     if (num(draft && draft[key]) && !num(next[key])) next[key] = num(draft[key]);
   }
   if (draft && draft.roadCall) next.roadCall = true;
+  // Only the AI saying there is genuinely no PO satisfies this -- never silence. See the noPo
+  // field's own doc in the AI schema (draft-invoice/index.ts) for why.
+  if (draft && draft.noPo) next.noPo = true;
 
   if (draft && Array.isArray(draft.parts) && !(next.parts || []).length) {
     next.parts = draft.parts
