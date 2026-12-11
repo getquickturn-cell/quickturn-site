@@ -258,6 +258,49 @@ export default {
       </div>
 
       <div class="card">
+        <h2>Let QuickTurn work on its own</h2>
+        <p class="note">
+          Off during the pilot, on purpose: the team hand-checks every invoice, and these two
+          hand parts of that to the robot. Turn them on when you have decided to.
+        </p>
+
+        <p v-if="state.settingsError" class="note warn">{{ state.settingsError }}</p>
+        <p v-else-if="!state.signedIn" class="note warn">
+          Sign in to change this. It is a team setting, kept in the cloud rather than in this
+          browser, so it means the same thing for everyone.
+        </p>
+
+        <label class="toggle-row">
+          <span>Ask the mechanic for anything missing</span>
+          <span class="toggle">
+            <input type="checkbox" v-model="state.settings.autoAskMissing"
+                   :disabled="!settingsReady" @change="touchSettings">
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </span>
+        </label>
+        <p class="toggle-note">
+          When a job arrives without a PO or without who to bill, it texts the mechanic back the
+          short list of what to send. Their reply joins the same job, so nobody retypes anything.
+          It asks twice at most, then leaves the job alone for a person.
+        </p>
+
+        <label class="toggle-row">
+          <span>Full autopilot</span>
+          <span class="toggle">
+            <input type="checkbox" v-model="state.settings.autoPilot"
+                   :disabled="!settingsReady" @change="touchSettings">
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </span>
+        </label>
+        <p class="toggle-note">
+          Everything above, and then it drafts the invoice, checks it against what the mechanic
+          actually said, and texts it to them without anybody reading it first. Asking is
+          included, so the toggle above does not need to be on as well.
+          <strong>Nobody on the team sees these before the mechanic does.</strong>
+        </p>
+      </div>
+
+      <div class="card">
         <h2>Mechanics <span class="scope">{{ archivedMechanics.length }} archived</span></h2>
         <p class="note">
           Archived mechanics are out of the header picker, not gone. Their invoices, rates and

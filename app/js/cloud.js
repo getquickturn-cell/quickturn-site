@@ -371,6 +371,9 @@ export async function pull(state) {
  */
 export const loadInbox = () => rest(
   'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status,invoice_id,transcript'
+  // What the automation last did with this text, so the queue can say so. Without it the
+  // team cannot tell an already-asked mechanic from an ignored one, and asks them again.
+  + ',auto_note'
   + '&order=received_at.desc&limit=400',
 );
 

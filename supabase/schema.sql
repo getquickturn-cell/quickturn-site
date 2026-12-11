@@ -177,6 +177,76 @@ create table if not exists public.inbound_messages (
 );
 create index if not exists inbound_recent_idx on public.inbound_messages (status, received_at desc);
 
+-- ---------------------------------------------------------------------------
+-- Bookkeeping for the two automation toggles (Settings > admin)
+-- ---------------------------------------------------------------------------
+--
+-- Deliberately below the create table above, unlike the older `alter`s near the top of this
+-- file, which sit above it and would fail on a database that does not have the table yet.
+--
+-- One pair of columns covers both toggles, because both need the same thing: a record that the
+-- automation already looked at this batch, so the schedule does not act on it again every time
+-- it fires. Without it, auto-ask texts the mechanic the same question every few minutes, and
+-- autopilot re-runs a paid AI draft on the same job forever.
+--
+-- Why it is per message rather than per mechanic: a batch IS its messages. When the mechanic
+-- texts the missing PO back, that reply arrives with auto_at null, which makes the batch's
+-- newest message newer than its newest auto_at -- and that is exactly the signal to look again.
+-- No grouping column, no window to expire, and a human marking messages used ends it outright.
+alter table public.inbound_messages add column if not exists auto_at    timestamptz;
+alter table public.inbound_messages add column if not exists auto_tries integer not null default 0;
+
+-- What the automation last did, in the words the queue shows the team.
+--
+-- Not decoration. If a mechanic gets texted for a missing PO and the team cannot see that
+-- happened, the team texts them about the same PO -- so the mechanic is asked twice by two
+-- different senders and trusts neither.
+alter table public.inbound_messages add column if not exists auto_note  text;
+
+create index if not exists inbound_auto_idx
+  on public.inbound_messages (mechanic_id, received_at)
+  where status = 'new' and mechanic_id is not null;
+
+-- Which mechanics have a batch of texts that is finished arriving and not yet dealt with.
+--
+-- An RPC rather than a PostgREST query because the question is a GROUP BY with a HAVING over
+-- it, and PostgREST cannot express that -- the alternative is pulling every waiting row into
+-- the function and grouping in TypeScript, which gets slower exactly as the pilot succeeds.
+--
+-- `settle_minutes` is the quiet period that decides a burst is over. This is the opposite test
+-- to the one sms-inbound uses to send its acknowledgement: that fires on the FIRST text of a
+-- burst, because the mechanic is owed an answer immediately. Drafting has to wait for the LAST
+-- one, because a mechanic describing a job sends four texts and a photo over two minutes, and
+-- drafting from the first of them invoices a fraction of the job.
+--
+-- The `newest > auto_at` test is what makes a mechanic's reply re-open a batch while leaving a
+-- batch nobody has answered alone.
+create or replace function public.auto_job_candidates(settle_minutes integer, max_tries integer)
+returns table (mechanic_id text, newest timestamptz, tries integer)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select m.mechanic_id,
+         max(m.received_at)                  as newest,
+         coalesce(max(m.auto_tries), 0)      as tries
+  from public.inbound_messages m
+  where m.status = 'new' and m.mechanic_id is not null
+  group by m.mechanic_id
+  having max(m.received_at) < now() - make_interval(mins => settle_minutes)
+     -- Nothing new since the automation last acted, so there is nothing to act on.
+     and max(m.received_at) > coalesce(max(m.auto_at), '-infinity'::timestamptz)
+     -- Given up on. A job the automation could not finish is a job for a person.
+     and coalesce(max(m.auto_tries), 0) < max_tries
+  order by max(m.received_at) asc
+$$;
+
+-- Only the schedule calls this, and it calls it with the service role, which bypasses RLS and
+-- every grant below. Granted to authenticated as well so the team can run it by hand to see
+-- what the automation would pick up, which is the only way to check it without waiting.
+grant execute on function public.auto_job_candidates(integer, integer) to authenticated;
+
 alter table public.mechanics        enable row level security;
 alter table public.invoices         enable row level security;
 alter table public.inbound_messages enable row level security;

@@ -9,8 +9,17 @@
 //   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos, and to text invoices back
 //   TWILIO_MESSAGING_SERVICE_SID   optional; defaults to the "QuickTurn Texting" service
 //
-// Two jobs: draft an invoice (default), or {action:"send"} to text a finished invoice image to a mechanic.
+//   AUTO_SETTLE_MINUTES  optional; defaults to 4. How long a mechanic's texts must stop arriving
+//                        before the automation treats the batch as finished
+//
+// Jobs: draft an invoice (default), {action:"send"} to text a finished invoice image to a
+// mechanic, {action:"email"}, {action:"media"}, and two the scheduler calls with the CRON_SECRET
+// header -- {action:"waiting-alert"} and {action:"auto-process"}.
 // SUPABASE_URL and SUPABASE_ANON_KEY are provided by Supabase automatically.
+
+// The missing-field rules, shared with the app by test rather than by import -- see the header
+// of required.js for why a copy of them lives under supabase/.
+import { askable, askText, missingFields } from "../_shared/required.js";
 
 // Find a secret even if it was saved with spaces, different capitals, or a small typo.
 function secret(...names: string[]): string {
@@ -111,7 +120,9 @@ Rules:
 - Voice memo transcripts and talk-to-text may mishear words. Fix obvious diesel-repair mishearings from context; if a number, part or customer name is doubtful, ask in "questions" instead of guessing.`;
 
 // A draft is usable only if it has real content (the model sometimes calls the tool with empty input).
-function hasContent(d: Record<string, unknown> | null): boolean {
+// A type predicate rather than a plain boolean so that a `hasContent(draft)` check narrows the
+// null away for the code after it. Nothing about the test changed.
+function hasContent(d: Record<string, unknown> | null): d is Record<string, unknown> {
   if (!d || typeof d !== "object") return false;
   return !!(String(d.work ?? "").trim() || String(d.billTo ?? "").trim() || Number(d.laborHours) > 0 ||
     (Array.isArray(d.parts) && d.parts.length) || (Array.isArray(d.extras) && d.extras.length));
@@ -510,6 +521,415 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
   return json({ sent: true, id: detail?.id, pdfFailed });
 }
 
+// ---------------------------------------------------------------------------
+// The two automation toggles (Settings > "Let QuickTurn work on its own")
+// ---------------------------------------------------------------------------
+//
+// Both are off by default, and both are driven by the schedule in supabase/cron.sql rather than
+// by anything a mechanic or the app does. The schedule asks "is there a batch of texts that has
+// finished arriving and that nobody has dealt with", and this acts on exactly one batch per
+// tick. One, deliberately: every batch costs an AI draft, so a bug that runs away through forty
+// of them is a bill rather than a stack trace.
+
+/**
+ * How long a mechanic's texts have to stop arriving before their batch counts as finished.
+ *
+ * This is the opposite test to the acknowledgement in sms-inbound, which fires on the FIRST
+ * text of a burst because the mechanic is owed an answer straight away. Drafting has to wait
+ * for the LAST one: a mechanic describing a job sends four texts and a photo over two minutes,
+ * and drafting from the first of them invoices a fraction of the job.
+ */
+const SETTLE_MINUTES = Number(Deno.env.get("AUTO_SETTLE_MINUTES") ?? "4") || 4;
+
+/**
+ * How many times the automation may act on one batch before leaving it to a person.
+ *
+ * Two: the mechanic is asked once, then asked once more if their reply still leaves something
+ * out. A third ask is a conversation the robot is not winning, and a mechanic who has been
+ * texted three times by a machine stops reading any of them.
+ */
+const MAX_AUTO_TRIES = 2;
+
+type AutoRun = {
+  ids: number[];
+  to: string;
+  tries: number;
+  autoAsk: boolean;
+  autoPilot: boolean;
+  mechanicId: string;
+  profile: Record<string, unknown>;
+};
+
+const svcHeaders = (): Record<string, string> => {
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  return { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" };
+};
+
+/** Send a plain text message. Returns null when it went, or the reason it did not. */
+async function sendText(to: string, text: string): Promise<string | null> {
+  const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
+  const tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
+  if (!sid || !tok) return "Twilio keys are missing";
+  const form = new URLSearchParams({
+    To: to,
+    Body: text,
+    MessagingServiceSid: secret("TWILIO_MESSAGING_SERVICE_SID") || "MG4be66452cab58c2fb7ac51a0ca8f0c0e",
+  });
+  const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+    method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${sid}:${tok}`), "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  if (!tw.ok) return `Twilio ${tw.status}: ${(await tw.text()).slice(0, 200)}`;
+  return null;
+}
+
+/**
+ * Write down that the automation acted, so the next tick leaves this batch alone.
+ *
+ * `auto_tries` is set rather than incremented because PostgREST cannot express "+1". The count
+ * came from the candidate query moments ago, and writing the same value to every message in the
+ * batch is what keeps the batch's max meaningful once a reply -- which arrives with auto_tries
+ * at 0 -- joins it.
+ *
+ * Never allowed to throw. Failing to record the work would be worse than the work failing: the
+ * next tick would ask the mechanic the same question again.
+ */
+async function markAuto(supaUrl: string, ids: number[], tries: number, note: string): Promise<void> {
+  if (!ids.length) return;
+  await fetch(`${supaUrl}/rest/v1/inbound_messages?id=in.(${ids.join(",")})`, {
+    method: "PATCH",
+    headers: { ...svcHeaders(), Prefer: "return=minimal" },
+    body: JSON.stringify({
+      auto_at: new Date().toISOString(),
+      auto_tries: tries + 1,
+      auto_note: note.slice(0, 300),
+    }),
+  }).catch((e) => console.error("Could not record what the automation did", String(e)));
+}
+
+/**
+ * The one batch to work on this tick, or null when there is nothing to do.
+ *
+ * Settings are read first so that both toggles being off costs one cheap query and no AI.
+ */
+async function pickAutoBatch(supaUrl: string): Promise<AutoRun | null> {
+  const h = svcHeaders();
+
+  const s = await fetch(`${supaUrl}/rest/v1/app_settings?select=data&id=eq.app&limit=1`, { headers: h });
+  if (!s.ok) { console.error("Auto: could not read settings", s.status); return null; }
+  const rows0 = await s.json().catch(() => []);
+  const data = (Array.isArray(rows0) ? rows0[0]?.data : null) ?? {};
+  const autoAsk = !!data.autoAskMissing;
+  const autoPilot = !!data.autoPilot;
+  if (!autoAsk && !autoPilot) return null;
+
+  const c = await fetch(`${supaUrl}/rest/v1/rpc/auto_job_candidates`, {
+    method: "POST",
+    headers: h,
+    body: JSON.stringify({ settle_minutes: SETTLE_MINUTES, max_tries: MAX_AUTO_TRIES }),
+  });
+  if (!c.ok) {
+    // The usual cause is supabase/schema.sql not having been run since this shipped.
+    console.error("Auto: candidate query failed", c.status, (await c.text()).slice(0, 300));
+    return null;
+  }
+  const cands = await c.json().catch(() => []);
+  const first = Array.isArray(cands) ? cands[0] : null;
+  if (!first?.mechanic_id) return null;
+
+  const mechanicId = String(first.mechanic_id);
+  const q = `select=id,from_phone&status=eq.new&mechanic_id=eq.${encodeURIComponent(mechanicId)}`
+    + `&order=received_at.asc&limit=30`;
+  const m = await fetch(`${supaUrl}/rest/v1/inbound_messages?${q}`, { headers: h });
+  if (!m.ok) { console.error("Auto: could not read the batch", m.status); return null; }
+  const msgs = await m.json().catch(() => []);
+  if (!Array.isArray(msgs) || !msgs.length) return null;
+
+  // Reply to the number that texted, not to the number on the profile: a mechanic texting from
+  // a helper's phone should get the answer on the phone in their hand.
+  const to = String(msgs[msgs.length - 1]?.from_phone ?? "").replace(/[^+\d]/g, "");
+  if (!/^\+1\d{10}$/.test(to)) {
+    console.error("Auto: no usable reply number for", mechanicId);
+    return null;
+  }
+
+  const p = await fetch(
+    `${supaUrl}/rest/v1/mechanics?select=data&id=eq.${encodeURIComponent(mechanicId)}&limit=1`,
+    { headers: h },
+  );
+  const pr = p.ok ? await p.json().catch(() => []) : [];
+  const profile = (Array.isArray(pr) ? pr[0]?.data : null) ?? {};
+
+  return {
+    ids: msgs.map((r: Record<string, unknown>) => Number(r.id)).filter(Boolean),
+    to,
+    tries: Number(first.tries ?? 0),
+    autoAsk,
+    autoPilot,
+    mechanicId,
+    profile,
+  };
+}
+
+/**
+ * A second opinion on the draft before it goes out with nobody having read it.
+ *
+ * This is the step that makes autopilot defensible at all. The draft is produced by a model
+ * reading texts and photos, and the failure that matters is not a crash -- it is a number that
+ * looks reasonable and is wrong. So the same notes and the resulting figures go back with one
+ * question: does every charge here trace to something the mechanic actually said?
+ *
+ * Fails closed. Anything other than a clear pass leaves the job for a person, because the cost
+ * of holding an invoice back is a delay and the cost of sending a wrong one is a mechanic's
+ * customer relationship.
+ */
+async function verifyDraft(
+  notes: string,
+  draft: Record<string, unknown>,
+  apiKey: string,
+): Promise<{ ok: boolean; problems: string[] }> {
+  const tools = [{
+    name: "verdict",
+    description: "Say whether the drafted invoice is supported by the job notes.",
+    input_schema: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean", description: "True only when every charge traces to the notes and no charge the notes describe is missing." },
+        problems: {
+          type: "array",
+          description: "What is wrong, in plain words, one per entry. Empty when ok is true.",
+          items: { type: "string" },
+        },
+      },
+      required: ["ok", "problems"],
+      additionalProperties: false,
+    },
+    strict: true,
+  }];
+
+  const body = {
+    model: MODEL,
+    max_tokens: 4000,
+    thinking: { type: "adaptive" },
+    system: "You are checking an invoice draft before it is sent to a customer with nobody "
+      + "reviewing it. You are not drafting and not improving it. Answer one question: is every "
+      + "charge supported by the job notes, and is anything the notes clearly describe missing "
+      + "from it?\n\n"
+      + "Set ok false for: a part, hour or fee that the notes do not mention; a quantity or cost "
+      + "that contradicts the notes; a customer name that is not in the notes; work described in "
+      + "the notes that is charged for nowhere. Set ok true when the draft is a faithful reading "
+      + "of the notes.\n\n"
+      + "Do not set ok false because something is merely unstated -- a job with no PO mentioned "
+      + "is not a problem here, it has already been checked for separately. Judge only whether "
+      + "the draft matches the notes.",
+    tools,
+    tool_choice: { type: "tool", name: "verdict" },
+    messages: [{
+      role: "user",
+      content: `Job notes the mechanic sent:\n"""\n${notes.slice(0, 20000)}\n"""\n\n`
+        + `Drafted invoice:\n"""\n${JSON.stringify(draft, null, 1).slice(0, 20000)}\n"""`,
+    }],
+  };
+
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      console.error("Verify call failed", r.status, (await r.text()).slice(0, 300));
+      return { ok: false, problems: ["the check on this draft could not be run"] };
+    }
+    const out = await r.json();
+    const blocks = (out?.content ?? []) as { type: string; input?: Record<string, unknown> }[];
+    const v = blocks.find((b) => b.type === "tool_use")?.input;
+    if (!v || typeof v.ok !== "boolean") {
+      return { ok: false, problems: ["the check on this draft came back unreadable"] };
+    }
+    const problems = Array.isArray(v.problems) ? v.problems.map((x) => String(x)) : [];
+    return { ok: v.ok === true && problems.length === 0, problems };
+  } catch (e) {
+    console.error("Verify threw", String(e));
+    return { ok: false, problems: ["the check on this draft could not be run"] };
+  }
+}
+
+/**
+ * Autopilot's last mile: build the invoice, check it, render it, text it, file it.
+ *
+ * `core.js` and the renderer are reached with a dynamic import rather than a static one at the
+ * top of this file, and that is a deliberate blast-radius decision. render-png.ts imports
+ * `app/js/core.js`, which is the only import in the repo that walks up out of `supabase/`, and
+ * `functions deploy --use-api` bundles an uploaded file set -- so whether that path survives a
+ * deploy is unproven. A static import that failed to resolve would stop this whole function
+ * from starting, which would break drafting for everybody over a feature that is off by
+ * default. Imported here, the same failure disables autopilot and nothing else.
+ */
+async function autoSend(
+  run: AutoRun,
+  draft: Record<string, unknown>,
+  notes: string,
+  sentOn: string,
+  supaUrl: string,
+): Promise<Response> {
+  const apiKey = secret("ANTHROPIC_API_KEY", "Anthropic API Key");
+  if (!apiKey) return json({ error: "ANTHROPIC_API_KEY is missing." }, 500);
+
+  const check = await verifyDraft(notes, draft, apiKey);
+  if (!check.ok) {
+    const why = check.problems.slice(0, 4).join("; ") || "the check did not pass";
+    console.log("Autopilot held an invoice back", JSON.stringify({ mechanicId: run.mechanicId, why }));
+    await markAuto(supaUrl, run.ids, run.tries, `Autopilot held this back: ${why}`);
+    return json({ ok: true, did: "held back", problems: check.problems });
+  }
+
+  let core: Record<string, Function>;
+  let renderer: Record<string, Function>;
+  try {
+    core = await import("../../../app/js/core.js") as unknown as Record<string, Function>;
+    renderer = await import("../_shared/render-png.ts") as unknown as Record<string, Function>;
+  } catch (e) {
+    console.error("Autopilot cannot render on this deploy", String(e));
+    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not render the invoice; needs a person");
+    return json({ ok: false, error: "The invoice renderer is not available in this deploy." }, 500);
+  }
+
+  const profile = run.profile;
+  const job = core.applyDraft(core.blankJob(sentOn), draft);
+  const totals = core.calc(profile, job);
+
+  // Ask Postgres for the number, the same way the app does, and for the same reason: two
+  // invoices carrying one number is a problem that has to be untangled by hand afterwards.
+  const id = `auto-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  let number = Number((profile as Record<string, unknown>).nextNumber ?? 1001) || 1001;
+  const rn = await fetch(`${supaUrl}/rest/v1/rpc/next_invoice_number`, {
+    method: "POST",
+    headers: svcHeaders(),
+    body: JSON.stringify({ mech: run.mechanicId, inv_id: id, keep: number }),
+  });
+  if (rn.ok) {
+    const got = Number(await rn.json().catch(() => null));
+    if (got) number = got;
+  } else {
+    console.error("Autopilot could not reserve an invoice number", rn.status);
+    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not reserve an invoice number");
+    return json({ ok: false, error: "Could not reserve an invoice number." }, 500);
+  }
+
+  const invoice = { id, number, profileId: run.mechanicId, status: "Sent", total: totals.total, job };
+
+  let png: string;
+  try {
+    png = await renderer.renderInvoicePng(profile, invoice) as string;
+  } catch (e) {
+    console.error("Autopilot render failed", String(e));
+    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not draw the invoice; needs a person");
+    return json({ ok: false, error: "Could not draw the invoice." }, 500);
+  }
+
+  // The invoice row has to exist before the texts can point at it: inbound_messages.invoice_id
+  // is a foreign key to invoices(id), so attaching them first is rejected outright.
+  const ins = await fetch(`${supaUrl}/rest/v1/invoices`, {
+    method: "POST",
+    headers: { ...svcHeaders(), Prefer: "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify([{
+      id, mechanic_id: run.mechanicId, number, status: "Sent",
+      total: Math.round(totals.total * 100) / 100, data: job,
+      updated_at: new Date().toISOString(),
+    }]),
+  });
+  if (!ins.ok) {
+    console.error("Autopilot could not save the invoice", ins.status, (await ins.text()).slice(0, 300));
+    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not save the invoice");
+    return json({ ok: false, error: "Could not save the invoice." }, 500);
+  }
+
+  // No em-dash: one character outside GSM-7 halves an SMS from 160 characters to 70.
+  const text = `Invoice #${number} for ${String(job.billTo ?? "")} - $${totals.total.toFixed(2)}.`
+    + ` Forward this image to your customer.`;
+  const sent = await sendInvoice({ to: run.to, png, text, invoiceId: id }, supaUrl);
+  if (!sent.ok) {
+    const detail = await sent.text().catch(() => "");
+    console.error("Autopilot could not text the invoice", detail.slice(0, 300));
+    await markAuto(supaUrl, run.ids, run.tries, "Autopilot drew the invoice but could not text it");
+    return json({ ok: false, error: "Could not text the invoice." }, 502);
+  }
+
+  // Only now are the texts spent. Doing this earlier would hide the job from the queue while it
+  // might still need a person, which is the one failure nobody would notice.
+  await fetch(`${supaUrl}/rest/v1/inbound_messages?id=in.(${run.ids.join(",")})`, {
+    method: "PATCH",
+    headers: { ...svcHeaders(), Prefer: "return=minimal" },
+    body: JSON.stringify({
+      status: "used",
+      invoice_id: id,
+      auto_at: new Date().toISOString(),
+      auto_tries: run.tries + 1,
+      auto_note: `Autopilot sent invoice #${number}`,
+    }),
+  }).catch((e) => console.error("Autopilot could not attach the texts", String(e)));
+
+  // The CSV is the mechanic's own books and is emailed, never texted: A2P forbids links and a
+  // phone cannot do much with a CSV anyway. Deliberately last and deliberately not fatal -- the
+  // invoice already reached the mechanic, and a failure here must not undo that.
+  try {
+    await emailInvoice({ to: String(profile.email ?? ""), png, invoice, profile });
+  } catch (e) {
+    console.error("Autopilot could not email the CSV", String(e));
+  }
+
+  console.log("Autopilot sent an invoice", JSON.stringify({
+    mechanicId: run.mechanicId, invoiceId: id, number, total: totals.total, to: run.to,
+  }));
+  return json({ ok: true, did: "sent", number, total: totals.total });
+}
+
+/**
+ * What to do with a finished draft when the schedule, not a person, asked for it.
+ *
+ * The draft is checked straight off the model's answer rather than after being mapped onto a
+ * job, because the fields the rules read -- billTo, work, laborHours, parts, extras, po -- are
+ * exactly the fields the schema makes the model return. That keeps the whole auto-ask path free
+ * of any dependency on `core.js`, so it works regardless of how the renderer's import resolves.
+ */
+async function finishAuto(
+  run: AutoRun,
+  draft: Record<string, unknown>,
+  notes: string,
+  sentOn: string,
+  supaUrl: string,
+): Promise<Response> {
+  const missing = missingFields(draft);
+
+  if (missing.length) {
+    const text = askText(missing);
+    if (!text) {
+      // Everything missing is something only a person can resolve -- a price our own parser
+      // left stranded in the description, say. Asking the mechanic would get the same words.
+      await markAuto(supaUrl, run.ids, run.tries, `Needs a person: ${missing.join(", ")}`);
+      return json({ ok: true, did: "left for a person", missing });
+    }
+    const err = await sendText(run.to, text);
+    if (err) {
+      console.error("Auto-ask could not text the mechanic", err);
+      return json({ ok: false, error: err }, 502);
+    }
+    const asked = askable(missing).join(", ");
+    console.log("Auto-asked a mechanic", JSON.stringify({ mechanicId: run.mechanicId, to: run.to, asked }));
+    await markAuto(supaUrl, run.ids, run.tries, `Asked the mechanic for: ${asked}`);
+    return json({ ok: true, did: "asked", missing });
+  }
+
+  if (!run.autoPilot) {
+    await markAuto(supaUrl, run.ids, run.tries, "Nothing missing; ready to review");
+    return json({ ok: true, did: "ready to review" });
+  }
+
+  return await autoSend(run, draft, notes, sentOn, supaUrl);
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
@@ -527,25 +947,59 @@ Deno.serve(async (req) => {
     // Fails closed. An unset CRON_SECRET makes the left side empty and no header can match it.
     const cronKey = req.headers.get("x-quickturn-cron") ?? "";
     const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
-    if (cronSecret && cronKey === cronSecret) return await waitingAlert(supaUrl);
+    const fromCron = !!cronSecret && cronKey === cronSecret;
 
-    // 1) Who is calling? Only signed-in users on the allow list.
-    const auth = req.headers.get("Authorization") ?? "";
-    const anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-    const who = await fetch(`${supaUrl}/auth/v1/user`, { headers: { Authorization: auth, apikey: anon } });
-    if (!who.ok) return json({ error: "Please sign in again." }, 401);
-    const user = await who.json();
-    const allowed = (Deno.env.get("ALLOWED_EMAILS") ?? "")
-      .toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
-    if (!allowed.includes(String(user?.email ?? "").toLowerCase())) {
-      return json({ error: "This account isn't allowed to use QuickTurn AI." }, 403);
+    // The scheduler now has two jobs, so its body has to be read to tell them apart. Still read
+    // only after the secret matched, which keeps the property the comment above describes: an
+    // unauthenticated caller cannot make us parse a large request.
+    let body: Record<string, unknown> = {};
+    let autoRun: AutoRun | null = null;
+
+    if (fromCron) {
+      body = await req.json().catch(() => ({}));
+
+      // Anything that is not the new action stays the waiting alert, including a call with no
+      // body at all -- that is what the schedule already installed by cron.sql sends.
+      if (body?.action !== "auto-process") return await waitingAlert(supaUrl);
+
+      autoRun = await pickAutoBatch(supaUrl);
+      if (!autoRun) return json({ ok: true, did: "nothing to do" });
+
+      // Claim the batch before drafting it, not after.
+      //
+      // The drafting path below has half a dozen early returns -- no readable notes, a voice
+      // memo that would not transcribe, a missing key, an Anthropic error. Every one of them
+      // would hand this batch back untouched, and the next tick would pick the same one up and
+      // pay for the same failure again, every few minutes, forever. Claiming it first means a
+      // transient failure costs one of the two tries instead of an unbounded number.
+      //
+      // `markAuto` writes tries + 1 rather than incrementing, so the calls further down that
+      // pass the same `tries` land on the same number. Claiming is idempotent, not cumulative.
+      await markAuto(supaUrl, autoRun.ids, autoRun.tries, "QuickTurn is working on this job");
+
+      // Hand the batch to the ordinary drafting path below by pretending to be the request the
+      // app makes. Everything from here is the same code that drafts for a person, which is the
+      // point: autopilot must not be drafting by different rules than the team reviews.
+      body = { ...body, messageIds: autoRun.ids };
+    } else {
+      // 1) Who is calling? Only signed-in users on the allow list.
+      const auth = req.headers.get("Authorization") ?? "";
+      const anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+      const who = await fetch(`${supaUrl}/auth/v1/user`, { headers: { Authorization: auth, apikey: anon } });
+      if (!who.ok) return json({ error: "Please sign in again." }, 401);
+      const user = await who.json();
+      const allowed = (Deno.env.get("ALLOWED_EMAILS") ?? "")
+        .toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
+      if (!allowed.includes(String(user?.email ?? "").toLowerCase())) {
+        return json({ error: "This account isn't allowed to use QuickTurn AI." }, 403);
+      }
+
+      // 2) Read and check the request.
+      body = await req.json().catch(() => ({}));
+      if (body?.action === "send") return await sendInvoice(body, supaUrl);
+      if (body?.action === "media") return await fetchMedia(body, supaUrl);
+      if (body?.action === "email") return await emailInvoice(body);
     }
-
-    // 2) Read and check the request.
-    const body = await req.json().catch(() => ({}));
-    if (body?.action === "send") return await sendInvoice(body, supaUrl);
-    if (body?.action === "media") return await fetchMedia(body, supaUrl);
-    if (body?.action === "email") return await emailInvoice(body);
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];
 
@@ -687,7 +1141,14 @@ Deno.serve(async (req) => {
         }
       }
     }
-    if (!hasContent(draft)) return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
+    if (!hasContent(draft)) {
+      if (autoRun) {
+        await markAuto(supaUrl, autoRun.ids, autoRun.tries, "The AI returned no draft; needs a person");
+        return json({ ok: false, did: "no draft" }, 502);
+      }
+      return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);
+    }
+    if (autoRun) return await finishAuto(autoRun, draft, notes, sentOn, supaUrl);
     return json({ draft, heard, usage: out?.usage ?? null });
   } catch (e) {
     console.error(e);

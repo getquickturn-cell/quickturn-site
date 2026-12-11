@@ -232,6 +232,9 @@ export default {
                    Indented to land under the text above, not the checkbox beside it.
                    body-shown: the text itself is already printed above, in msg-text. -->
               <div class="msg-extra">
+                <!-- What the automation already did with this text. Shown so the team does not
+                     text a mechanic about a PO the robot has already asked them for. -->
+                <p v-if="m.auto_note" class="auto-note">{{ m.auto_note }}</p>
                 <SourceMessages :messages="[m]" body-shown />
               </div>
             </div>

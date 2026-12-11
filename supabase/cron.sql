@@ -51,6 +51,49 @@ select cron.schedule(
 
 
 -- ---------------------------------------------------------------------------
+-- The two automation toggles (Settings > "Let QuickTurn work on its own")
+-- ---------------------------------------------------------------------------
+--
+-- Run this the same way, after supabase/schema.sql has been run for the auto_* columns and the
+-- auto_job_candidates function. Same CRON_SECRET as above -- paste the same value in again.
+--
+-- This schedule is safe to install while both toggles are off, and that is the recommended
+-- order: install it, watch cron.job_run_details stay green for a day, then turn a toggle on. The
+-- function reads the toggles on every run and does nothing when both are off, at the cost of one
+-- small query -- so an installed schedule is not a committed decision.
+--
+-- Every five minutes rather than every thirty. A mechanic who has just texted a job and left out
+-- the PO is still sitting in the truck; an answer half an hour later arrives after they have
+-- driven off. Five minutes on top of the four-minute settle means the ask lands inside ten.
+--
+-- Each run handles at most ONE mechanic's batch, which is what makes a bad day cheap: a stuck
+-- job costs one draft per five minutes and stops entirely after two tries, rather than racing
+-- through the whole queue.
+
+select cron.unschedule('quickturn-auto-process')
+where exists (select 1 from cron.job where jobname = 'quickturn-auto-process');
+
+select cron.schedule(
+  'quickturn-auto-process',
+  '*/5 * * * *',
+  $$
+  select net.http_post(
+    url := 'https://updrhpwrbjtmqjoniwum.supabase.co/functions/v1/draft-invoice',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-quickturn-cron', 'PASTE_YOUR_CRON_SECRET_HERE'
+    ),
+    body := jsonb_build_object('action', 'auto-process'),
+    -- Generous because autopilot's slowest path is a real sequence of network calls:
+    -- transcribe a voice memo, draft, check the draft, draw the image, upload it, text it,
+    -- email the CSV. The waiting alert's 30 seconds would log every autopilot run as failed.
+    timeout_milliseconds := 120000
+  );
+  $$
+);
+
+
+-- ---------------------------------------------------------------------------
 -- Checking on it
 -- ---------------------------------------------------------------------------
 
@@ -72,8 +115,21 @@ from public.inbound_messages
 where status = 'new'
 order by received_at asc;
 
+-- What the automation has been doing, and what it decided to leave alone.
+select id, from_phone, received_at, auto_at, auto_tries, auto_note, status
+from public.inbound_messages
+where auto_at is not null
+order by auto_at desc
+limit 30;
+
+-- What the next run would pick up. Takes the same arguments the function passes, so this is the
+-- only way to see the automation's own view of the queue without waiting for a tick.
+select * from public.auto_job_candidates(4, 2);
+
 -- To turn it off:
 --   select cron.unschedule('quickturn-waiting-alert');
+--   select cron.unschedule('quickturn-auto-process');
+-- Turning the toggles off in Settings stops the work without touching the schedule.
 
 -- To make it fire right now without waiting for the schedule, run the net.http_post block above
 -- on its own. Nothing is sent if no job is overdue, and nothing is alerted on twice.

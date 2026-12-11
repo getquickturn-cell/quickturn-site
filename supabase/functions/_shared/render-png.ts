@@ -31,10 +31,15 @@
  * between a measuring pass and a painting pass.
  */
 
-// calc() is the single source of truth for every total in this product and is covered by the npm
-// suite. It is reached by walking out of supabase/ into the app, which Deno resolves fine --
-// core.js is pure ES with no DOM, no network and no clock. See the deploy note in the report:
-// confirm the CLI uploads app/js/core.js alongside the function.
+// calc() is the single source of truth for every total in this product and the npm suite checks
+// it against hand-worked totals. Never price a line here; reach across for it. Deno resolves the
+// walk out of supabase/ into the app without complaint because core.js is pure ES -- no DOM, no
+// network, no clock.
+//
+// The one thing to watch: this is the only import in the repo that leaves supabase/, so
+// `supabase functions deploy` has to carry app/js/core.js up with the function. If a deploy ever
+// fails with a module-not-found on this line, the fix is to import core.js from its public raw
+// URL pinned to a commit, not to copy the maths into this file.
 import { calc, money, num } from "../../../app/js/core.js";
 
 // Pinned the way draft-invoice/index.ts pins pdf-lib: a URL, no package manifest, no build step.
@@ -58,7 +63,6 @@ type Weight = 400 | 500 | 700;
 
 // opentype.js ships no types on esm.sh; only these members are used.
 interface OtFont {
-  unitsPerEm: number;
   getAdvanceWidth(text: string, size: number): number;
   getPath(text: string, x: number, y: number, size: number): { toPathData(places: number): string };
   charToGlyphIndex(ch: string): number;
