@@ -10,7 +10,7 @@ import * as cloud from './cloud.js';
 import {
   ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, blankSettings, calc, compareDraft,
   correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
-  missingRequired, money, normPhone, num, smsPhonesOf, today,
+  invoiceSmsText, missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
 const STORE_KEY = 'qt_invoice_v1';
@@ -1110,7 +1110,7 @@ export async function textInvoiceToMechanic(renderPng) {
     const result = await cloud.sendInvoiceImage({
       to,
       png,
-      text: `Invoice #${inv.number} for ${inv.job.billTo} — ${'$' + calc(p, inv.job).total.toFixed(2)}. Forward this image to your customer.`,
+      text: invoiceSmsText(p, inv),
       invoiceId: inv.id,
     });
     if (!result.ok) { state.sendOk = false; state.sendStatus = result.error; return; }

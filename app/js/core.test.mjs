@@ -14,7 +14,7 @@ import {
   money, normPhone, num, pricesInProse, smsPhonesOf, today,
   compareDraft, correctionSummary,
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
-  readSettings, blankSettings, alertNumbers, missingFields,
+  readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -868,4 +868,42 @@ test('askText() fits every combination into a sane number of segments', () => {
   // All six at once is the worst case and still has to arrive as a readable text.
   const worst = askText(['billTo', 'work', 'labor', 'date', 'po', 'partCost']);
   assert.ok(worst.length < 320, `six asks should fit two segments, got ${worst.length}`);
+});
+
+test('invoiceSmsText() stays inside GSM-7, so one invoice is one billed segment', () => {
+  const p = blankProfile('p1');
+  const inv = {
+    number: 1042,
+    job: job({ billTo: 'Mountain Freight Services', work: 'Replaced starter', laborHours: 2,
+      parts: [{ desc: 'Starter', cost: 612, qty: 1 }] }),
+  };
+  const text = invoiceSmsText(p, inv);
+
+  // This carried an em-dash once. One character outside GSM-7 encodes the whole message as
+  // UCS-2, which drops a segment from 160 characters to 70 -- so the dash alone made every
+  // invoice QuickTurn texts cost two segments instead of one.
+  for (const ch of text) {
+    const c = ch.charCodeAt(0);
+    assert.ok(c === 10 || c === 13 || (c >= 32 && c <= 126),
+      `non-GSM-7 character ${JSON.stringify(ch)} in the invoice text: ${text}`);
+  }
+  assert.ok(text.length <= 160,
+    `the invoice text has to fit one segment, got ${text.length}: ${text}`);
+
+  assert.ok(text.includes('#1042'), 'the mechanic can tell which invoice this is');
+  assert.ok(text.includes('Mountain Freight Services'), 'and who it is for');
+  assert.ok(text.includes('$'), 'and what it came to');
+  assert.ok(/Forward this image/.test(text), 'and what to do with it');
+});
+
+test('invoiceSmsText() still fits one segment for a long customer name', () => {
+  const p = blankProfile('p1');
+  const inv = {
+    number: 10042,
+    job: job({ billTo: 'Intermountain Regional Freight and Logistics Company',
+      laborHours: 8, parts: [{ desc: 'Engine', cost: 9800, qty: 1 }] }),
+  };
+  const text = invoiceSmsText(p, inv);
+  assert.ok(text.length <= 160,
+    `a long customer name must not push the invoice text to two segments, got ${text.length}`);
 });

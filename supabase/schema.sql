@@ -20,20 +20,6 @@ create table if not exists public.mechanics (
 alter table public.mechanics add column if not exists sms_phone2 text;
 alter table public.mechanics add column if not exists sms_phone3 text;
 
--- What a voice memo actually said, written back when it is transcribed. Kept so the queue can
--- show the words without drafting the invoice again, and so voice accuracy can be judged
--- against what was heard rather than guessed at.
-alter table public.inbound_messages add column if not exists transcript text;
-
--- When the team was told this job was going cold.
---
--- Set by the scheduled waiting-alert, and the reason it does not nag: an overdue job is emailed
--- once, not every time the schedule fires. Null means nobody has been told yet, which is also
--- what makes a failed send retry on the next run rather than vanish.
-alter table public.inbound_messages add column if not exists alerted_at timestamptz;
-create index if not exists inbound_unalerted_idx
-  on public.inbound_messages (received_at) where status = 'new' and alerted_at is null;
-
 -- Hand out an invoice number that nobody else can be holding at the same time.
 --
 -- The app worked this out in the browser, from its own copy of the invoices plus a counter on the
@@ -177,6 +163,20 @@ create table if not exists public.inbound_messages (
 );
 create index if not exists inbound_recent_idx on public.inbound_messages (status, received_at desc);
 
+-- What a voice memo actually said, written back when it is transcribed. Kept so the queue can
+-- show the words without drafting the invoice again, and so voice accuracy can be judged
+-- against what was heard rather than guessed at.
+alter table public.inbound_messages add column if not exists transcript text;
+
+-- When the team was told this job was going cold.
+--
+-- Set by the scheduled waiting-alert, and the reason it does not nag: an overdue job is emailed
+-- once, not every time the schedule fires. Null means nobody has been told yet, which is also
+-- what makes a failed send retry on the next run rather than vanish.
+alter table public.inbound_messages add column if not exists alerted_at timestamptz;
+create index if not exists inbound_unalerted_idx
+  on public.inbound_messages (received_at) where status = 'new' and alerted_at is null;
+
 -- ---------------------------------------------------------------------------
 -- Bookkeeping for the two automation toggles (Settings > admin)
 -- ---------------------------------------------------------------------------
@@ -202,6 +202,18 @@ alter table public.inbound_messages add column if not exists auto_tries integer 
 -- happened, the team texts them about the same PO -- so the mechanic is asked twice by two
 -- different senders and trusts neither.
 alter table public.inbound_messages add column if not exists auto_note  text;
+
+-- When QuickTurn last texted this mechanic a question about this job.
+--
+-- Separate from auto_at, and the difference matters. auto_at only says the automation looked at
+-- the batch -- it is set even when it decided to leave the job alone. This is set only when a
+-- question actually went out, which is the one case where the mechanic's next text is a reply
+-- rather than a new job.
+--
+-- sms-inbound reads it to stop telling the team "new job from X" every time a mechanic answers
+-- a question QuickTurn asked them. Without it the team gets an alert for a one-word PO reply,
+-- and an alert that cries new job for a reply stops meaning anything.
+alter table public.inbound_messages add column if not exists asked_at timestamptz;
 
 create index if not exists inbound_auto_idx
   on public.inbound_messages (mechanic_id, received_at)

@@ -484,6 +484,21 @@ export function missingBusiness(profile) {
 }
 
 /** QuickBooks-importable CSV, one row per invoice line. */
+/**
+ * The words that go out alongside the invoice image.
+ *
+ * In here rather than inline at the call site so it can be tested, which is the whole point: it
+ * carried an em-dash for a while, and an em-dash is outside GSM-7. One character outside that set
+ * encodes the entire message as UCS-2, which drops a segment from 160 characters to 70 -- so the
+ * dash alone made every invoice QuickTurn texted cost two segments instead of one. Nothing could
+ * catch that while the string lived inside a send function that needs a browser to run.
+ *
+ * Keep it ASCII. There is a test that fails if it stops being.
+ */
+export const invoiceSmsText = (profile, invoice) => `Invoice #${invoice.number} for `
+  + `${invoice.job.billTo} - ${money(calc(profile, invoice.job).total)}.`
+  + ' Forward this image to your customer.';
+
 export function csvFor(invoices, profileFor) {
   const head = ['InvoiceNo', 'Customer', 'InvoiceDate', 'DueDate', 'Terms', 'Memo',
     'Item(Product/Service)', 'ItemDescription', 'ItemQuantity', 'ItemRate', 'ItemAmount',

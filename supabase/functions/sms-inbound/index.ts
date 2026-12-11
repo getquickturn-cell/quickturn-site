@@ -196,7 +196,28 @@ Deno.serve(async (req) => {
     // number nobody has set up yet is the job most likely to sit unseen otherwise. Awaited: this
     // function's response is what tells Twilio the request is finished, so anything fired after
     // returning might never run.
-    if (newBurst && gotJob) {
+    // Not a new job if the mechanic is answering a question QuickTurn asked them.
+    //
+    // `newBurst` is a three-minute quiet window, which is a good proxy for "new job" right up
+    // until something starts asking mechanics questions. The auto-ask toggle texts them four
+    // minutes after their last text, so their reply always lands outside the window and always
+    // looked like a brand new job: the team got "New job from X" for a one-word PO reply, and an
+    // alert that cries new job for a reply stops meaning anything.
+    //
+    // Two hours because an unanswered question should not silence the alert forever. A mechanic
+    // who ignores an ask and texts a real job the next morning is a new job again.
+    let answeringAsk = false;
+    if (mech?.id && newBurst && gotJob) {
+      const since = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const q = `select=id&status=eq.new&mechanic_id=eq.${encodeURIComponent(String(mech.id))}`
+        + `&asked_at=gte.${encodeURIComponent(since)}&limit=1`;
+      const a = await fetch(`${supaUrl}/rest/v1/inbound_messages?${q}`, { headers });
+      // Fails open: an error here means the team hears about a job, which is the safe way round.
+      if (a.ok) answeringAsk = ((await a.json().catch(() => []))?.length ?? 0) > 0;
+      else console.error("Could not check for an open question", a.status);
+    }
+
+    if (newBurst && gotJob && !answeringAsk) {
       await sendTeamAlert(supaUrl, headers, what, mech?.data?.businessName ?? null, from);
     }
 

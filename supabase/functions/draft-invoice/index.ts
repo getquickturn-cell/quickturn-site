@@ -595,16 +595,28 @@ async function sendText(to: string, text: string): Promise<string | null> {
  * Never allowed to throw. Failing to record the work would be worse than the work failing: the
  * next tick would ask the mechanic the same question again.
  */
-async function markAuto(supaUrl: string, ids: number[], tries: number, note: string): Promise<void> {
+async function markAuto(
+  supaUrl: string,
+  ids: number[],
+  tries: number,
+  note: string,
+  asked = false,
+): Promise<void> {
   if (!ids.length) return;
+  const patch: Record<string, unknown> = {
+    auto_at: new Date().toISOString(),
+    auto_tries: tries + 1,
+    auto_note: note.slice(0, 300),
+  };
+  // Only when a question actually went out. sms-inbound uses this to tell a mechanic's reply
+  // apart from a new job, and marking it on a batch we merely looked at would make every later
+  // job from that mechanic look like a reply.
+  if (asked) patch.asked_at = new Date().toISOString();
+
   await fetch(`${supaUrl}/rest/v1/inbound_messages?id=in.(${ids.join(",")})`, {
     method: "PATCH",
     headers: { ...svcHeaders(), Prefer: "return=minimal" },
-    body: JSON.stringify({
-      auto_at: new Date().toISOString(),
-      auto_tries: tries + 1,
-      auto_note: note.slice(0, 300),
-    }),
+    body: JSON.stringify(patch),
   }).catch((e) => console.error("Could not record what the automation did", String(e)));
 }
 
@@ -797,8 +809,21 @@ async function autoSend(
   }
 
   const profile = run.profile;
-  const job = core.applyDraft(core.blankJob(sentOn), draft);
-  const totals = core.calc(profile, job);
+
+  // applyDraft returns { job, questions }, not the job. Taking its return value directly gave
+  // calc() an object with no invoice fields on it at all, which does not throw -- it totals to
+  // zero. Autopilot would have texted the mechanic's customer a $0.00 invoice.
+  const applied = core.applyDraft(core.blankJob(sentOn), draft) as { job: Record<string, unknown> };
+  const job = applied.job;
+  const totals = core.calc(profile, job) as { total: number };
+
+  // A zero total is never a job worth sending unasked. Whatever produced it -- a draft that
+  // mapped onto nothing, a profile with no rates -- a person should look at it.
+  if (!(totals.total > 0)) {
+    console.error("Autopilot refused a zero-total invoice", JSON.stringify({ mechanicId: run.mechanicId }));
+    await markAuto(supaUrl, run.ids, run.tries, "Autopilot got a $0.00 total; needs a person");
+    return json({ ok: false, did: "zero total" }, 500);
+  }
 
   // Ask Postgres for the number, the same way the app does, and for the same reason: two
   // invoices carrying one number is a problem that has to be untangled by hand afterwards.
@@ -846,9 +871,9 @@ async function autoSend(
     return json({ ok: false, error: "Could not save the invoice." }, 500);
   }
 
-  // No em-dash: one character outside GSM-7 halves an SMS from 160 characters to 70.
-  const text = `Invoice #${number} for ${String(job.billTo ?? "")} - $${totals.total.toFixed(2)}.`
-    + ` Forward this image to your customer.`;
+  // The same wording the app texts, from the same function, so autopilot cannot drift into
+  // sending something different -- including back outside GSM-7, which is where it started.
+  const text = core.invoiceSmsText(profile, invoice) as string;
   const sent = await sendInvoice({ to: run.to, png, text, invoiceId: id }, supaUrl);
   if (!sent.ok) {
     const detail = await sent.text().catch(() => "");
@@ -875,7 +900,20 @@ async function autoSend(
   // phone cannot do much with a CSV anyway. Deliberately last and deliberately not fatal -- the
   // invoice already reached the mechanic, and a failure here must not undo that.
   try {
-    await emailInvoice({ to: String(profile.email ?? ""), png, invoice, profile });
+    // csvFor takes the invoice list and a lookup for whose rates to use, the same way the app
+    // calls it -- so autopilot's CSV is byte-for-byte the one a person would have sent.
+    const csv = core.csvFor([invoice], () => profile) as string;
+    const mail = await emailInvoice({
+      to: String(profile.email ?? ""),
+      csv,
+      png,
+      number: String(number),
+      billTo: String(job.billTo ?? ""),
+      // `money`, not toFixed: the app sends "$531.53" and this goes into the same email body.
+      total: core.money(totals.total) as string,
+      invoiceId: id,
+    });
+    if (!mail.ok) console.error("Autopilot could not email the CSV", (await mail.text()).slice(0, 300));
   } catch (e) {
     console.error("Autopilot could not email the CSV", String(e));
   }
@@ -918,7 +956,7 @@ async function finishAuto(
     }
     const asked = askable(missing).join(", ");
     console.log("Auto-asked a mechanic", JSON.stringify({ mechanicId: run.mechanicId, to: run.to, asked }));
-    await markAuto(supaUrl, run.ids, run.tries, `Asked the mechanic for: ${asked}`);
+    await markAuto(supaUrl, run.ids, run.tries, `Asked the mechanic for: ${asked}`, true);
     return json({ ok: true, did: "asked", missing });
   }
 
