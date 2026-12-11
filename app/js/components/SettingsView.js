@@ -11,7 +11,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { alertNumbers, smsPhonesOf } from '../core.js';
+import { smsPhonesOf } from '../core.js';
 
 export default {
   setup() {
@@ -65,15 +65,6 @@ export default {
 
     const archivedMechanics = computed(() => store.archivedProfiles());
 
-    /**
-     * Which of the alert numbers will actually be texted, shown back the way `smsMatches` is.
-     *
-     * A number is easy to mistype and Twilio rejects anything that is not a real ten digits, so
-     * without this the list would look filled in while alerting nobody -- the one failure the
-     * feature exists to prevent.
-     */
-    const alertsTo = computed(() => alertNumbers(state.settings));
-
     /** Nothing is editable until the stored settings have arrived. See `settingsLoaded`. */
     const settingsReady = computed(() => state.signedIn && state.settingsLoaded);
 
@@ -94,7 +85,7 @@ export default {
 
     return {
       state, profile, smsMatches, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
-      mechanics, pickMechanic, addValue: ADD, alertsTo, settingsReady,
+      mechanics, pickMechanic, addValue: ADD, settingsReady,
       touchSettings: store.touchSettings,
       addNotifyNumber: store.addNotifyNumber,
       removeNotifyNumber: store.removeNotifyNumber,
@@ -231,13 +222,8 @@ export default {
       <div class="card">
         <h2>Text us when a job comes in</h2>
         <p class="note">
-          With this on, every number below gets a text the moment a mechanic sends a new job, so
-          nobody has to sit watching the queue. Turning it off stops the texts and keeps the list.
-        </p>
-        <p class="note">
-          One text per job, not per message — a mechanic who sends notes and two photos in a
-          row is one job. Jobs from a number that is not set up yet are included, and the text
-          says so: an unrecognised number is the job most likely to be lost.
+          Texts every number below once per job — including from a number that is not set up
+          yet, so an unrecognised one is not the job that gets lost.
         </p>
 
         <p v-if="state.settingsError" class="note warn">{{ state.settingsError }}</p>
@@ -246,10 +232,13 @@ export default {
           browser, so it means the same thing for everyone.
         </p>
 
-        <label class="check">
-          <input type="checkbox" v-model="state.settings.notifyOnNewJob"
-                 :disabled="!settingsReady" @change="touchSettings">
-          Text us when a new job arrives
+        <label class="toggle-row">
+          <span>Text us when a new job arrives</span>
+          <span class="toggle">
+            <input type="checkbox" v-model="state.settings.notifyOnNewJob"
+                   :disabled="!settingsReady" @change="touchSettings">
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </span>
         </label>
 
         <p class="note inline sub-head">Numbers to text</p>
@@ -266,18 +255,6 @@ export default {
             Add a number
           </button>
         </div>
-
-        <p class="note" :class="alertsTo.length && state.settings.notifyOnNewJob ? 'ok' : 'warn'">
-          <template v-if="!state.settings.notifyOnNewJob">
-            Off. New jobs wait in the queue until somebody opens it.
-          </template>
-          <template v-else-if="alertsTo.length">
-            New jobs text {{ alertsTo.join(', ') }}.
-          </template>
-          <template v-else>
-            On, but no number here is a usable ten-digit number, so nobody will be texted.
-          </template>
-        </p>
       </div>
 
       <div class="card">
