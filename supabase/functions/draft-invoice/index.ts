@@ -817,6 +817,27 @@ async function autoSend(
   const job = applied.job;
   const totals = core.calc(profile, job) as { total: number };
 
+  // The same check the review screen makes before it will let anyone send.
+  //
+  // Autopilot skipped it, which meant it could text a customer an invoice headed "New mechanic"
+  // with no phone number, no email and a labor rate of zero. The app refuses to send that and
+  // says why; autopilot has no screen to say it on, so it has to refuse too.
+  const gaps = (core.missingBusiness(profile) ?? []) as string[];
+  if (gaps.length) {
+    console.log("Autopilot held back an invoice from an unfinished profile", JSON.stringify({
+      mechanicId: run.mechanicId, gaps,
+    }));
+    await markAuto(supaUrl, run.ids, run.tries, `The mechanic's profile still needs: ${gaps.join(", ")}`);
+    return json({ ok: false, did: "profile incomplete", gaps }, 500);
+  }
+
+  // An archived mechanic is one the team has put away. Nothing should be going out in their
+  // name, least of all unattended.
+  if (profile.archived) {
+    await markAuto(supaUrl, run.ids, run.tries, "That mechanic is archived; needs a person");
+    return json({ ok: false, did: "archived" }, 500);
+  }
+
   // A zero total is never a job worth sending unasked. Whatever produced it -- a draft that
   // mapped onto nothing, a profile with no rates -- a person should look at it.
   if (!(totals.total > 0)) {
@@ -939,7 +960,15 @@ async function finishAuto(
   sentOn: string,
   supaUrl: string,
 ): Promise<Response> {
-  const missing = missingFields(draft);
+  // Fill the date in before checking, the way the app does.
+  //
+  // `blankJob` falls back to the day the texts arrived, so a draft with no date still becomes a
+  // dated invoice and the review screen never asks about it. Checking the raw draft instead
+  // would have texted mechanics "What day you did it" on every job where the model did not
+  // state one -- a question the app considers already answered, which is exactly the pointless
+  // friction this toggle is supposed to remove.
+  const checked = { ...draft, date: String(draft.date ?? "").trim() || sentOn };
+  const missing = missingFields(checked);
 
   if (missing.length) {
     const text = askText(missing);
@@ -965,7 +994,7 @@ async function finishAuto(
     return json({ ok: true, did: "ready to review" });
   }
 
-  return await autoSend(run, draft, notes, sentOn, supaUrl);
+  return await autoSend(run, checked, notes, sentOn, supaUrl);
 }
 
 Deno.serve(async (req) => {
