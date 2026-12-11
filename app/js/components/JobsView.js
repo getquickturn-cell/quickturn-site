@@ -184,20 +184,6 @@ export default {
 
         <p v-if="state.queueError" class="note warn">{{ state.queueError }}</p>
 
-        <!-- Shown on every tab, not just the waiting one: the whole point is to be seen by
-             somebody who is looking at something else. -->
-        <p v-if="stats.late" class="note warn wait-banner">
-          <b>{{ stats.late }} job{{ stats.late > 1 ? 's' : '' }} waiting over 6 hours.</b>
-          The oldest came in {{ stats.oldestLabel }}. Every mechanic who texts is told their
-          invoice is coming shortly.
-        </p>
-        <p v-else-if="stats.warn" class="note wait-banner">
-          {{ stats.warn }} job{{ stats.warn > 1 ? 's' : '' }} waiting over 2 hours — oldest
-          {{ stats.oldestLabel }}.
-        </p>
-
-
-
         <p v-if="!state.signedIn" class="note">Sign in to see texts from mechanics.</p>
 
         <!-- Waiting and Archived both list messages; only the empty state and actions differ. -->
