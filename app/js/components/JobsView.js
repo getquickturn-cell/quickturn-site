@@ -10,11 +10,12 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { loadMedia } from '../cloud.js';
 import { ageLabel, waitLevel } from '../core.js';
+import SourceMessages from './SourceMessages.js';
 import { money } from '../core.js';
 
 export default {
+  components: { SourceMessages },
   setup() {
     const state = store.state;
     const refreshing = ref(false);
@@ -127,50 +128,6 @@ export default {
       state.selectedMessages = allOn ? [] : ids;
     };
 
-    /**
-     * Attachments -- receipt photos and voice memos -- fetched one message at a time when asked for.
-     *
-     * Twilio's media URLs need Basic auth, so the browser cannot load them directly: the edge
-     * function hands back the bytes. They are full-size phone photos and recordings, so nothing
-     * is fetched until somebody wants to see or hear one.
-     */
-    const shots = ref({});
-
-    const typesOf = (m) => (m.media || []).map((x) => String(x.content_type || ''));
-    const photoCount = (m) => typesOf(m).filter((t) => t.startsWith('image/')).length;
-    const voiceCount = (m) => typesOf(m).filter(
-      (t) => t.startsWith('audio/') || t === 'video/3gpp' || t === 'video/mp4',
-    ).length;
-
-    /** Says what is actually attached, so the button is not a guess about what opening it gives. */
-    const attachLabel = (m) => {
-      const parts = [];
-      const photos = photoCount(m);
-      const voice = voiceCount(m);
-      if (photos) parts.push(`${photos} photo${photos > 1 ? 's' : ''}`);
-      if (voice) parts.push(`${voice} voice memo${voice > 1 ? 's' : ''}`);
-      return parts.join(' and ');
-    };
-
-    async function togglePhotos(m) {
-      const open = shots.value[m.id];
-      if (open) { delete shots.value[m.id]; shots.value = { ...shots.value }; return; }
-
-      shots.value = { ...shots.value, [m.id]: { loading: true, images: [], audio: [], error: '' } };
-      const result = await loadMedia(m.id);
-      shots.value = {
-        ...shots.value,
-        [m.id]: {
-          loading: false,
-          images: result.ok ? result.images : [],
-          audio: result.ok ? result.audio : [],
-          error: result.ok ? '' : result.error,
-        },
-      };
-    }
-
-    const dataUrl = (img) => `data:${img.media_type};base64,${img.data}`;
-
     const toggleInvoiceTexts = (id) => {
       openInvoiceTexts.value = openInvoiceTexts.value === id ? null : id;
     };
@@ -180,8 +137,7 @@ export default {
       mechanics, setFilter,
       startNewFor: () => store.startNewFor(state.queueFilter),
       refreshing, refresh, when, money, toggle, selectGroup,
-      openInvoiceTexts, toggleInvoiceTexts, shots, photoCount, voiceCount, attachLabel,
-      togglePhotos, dataUrl, age, level, groupLevel, stats,
+      openInvoiceTexts, toggleInvoiceTexts, age, level, groupLevel, stats,
       messagesFor: store.messagesFor,
       clearSelection: () => { state.selectedMessages = []; state.queueError = ''; },
       profileName: (id) => (state.profiles.find((p) => p.id === id) || {}).businessName || '',
@@ -281,36 +237,12 @@ export default {
                   <span v-if="(m.media || []).length" class="tag">
                     {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
                   </span>
-
-                  <!-- What a voice memo actually said. This is the text the invoice gets drafted
-                       from, so it belongs beside the message, not buried in the review screen. -->
-                  <span v-if="m.transcript" class="msg-said">“{{ m.transcript }}”</span>
                 </span>
               </label>
 
-              <!-- Outside the label on purpose: inside it, clicking would tick the checkbox. -->
-              <div v-if="photoCount(m) || voiceCount(m)" class="msg-photos">
-                <button class="btn link" @click="togglePhotos(m)">
-                  {{ shots[m.id] ? 'Hide' : 'Open' }} {{ attachLabel(m) }}
-                </button>
-
-                <span v-if="shots[m.id] && shots[m.id].loading" class="spinner" aria-hidden="true"></span>
-                <p v-if="shots[m.id] && shots[m.id].error" class="note warn">{{ shots[m.id].error }}</p>
-
-                <!-- The recording itself. A transcript can mishear a number; this is the only way
-                     to check one against what the mechanic actually said. -->
-                <div v-if="shots[m.id] && shots[m.id].audio.length" class="voices">
-                  <audio v-for="(clip, i) in shots[m.id].audio" :key="i"
-                         class="voice" controls preload="none" :src="dataUrl(clip)"></audio>
-                </div>
-
-                <div v-if="shots[m.id] && shots[m.id].images.length" class="shots">
-                  <a v-for="(img, i) in shots[m.id].images" :key="i"
-                     :href="dataUrl(img)" target="_blank" rel="noopener">
-                    <img class="shot" :src="dataUrl(img)" alt="Receipt photo from the mechanic">
-                  </a>
-                </div>
-              </div>
+              <!-- Outside the label on purpose: inside it, clicking would tick the checkbox,
+                   and selecting a line of the transcript to read it would too. -->
+              <SourceMessages :messages="[m]" />
             </div>
           </div>
         </template>
@@ -347,17 +279,12 @@ export default {
             <div v-if="openInvoiceTexts === inv.id" class="sub">
               <div v-for="m in messagesFor(inv.id)" :key="m.id" class="msg">
                 <span class="msg-body">
-                  <span class="msg-when">
-                    {{ when(m.received_at) }}
-                    <!-- The age is what tells you to act; the timestamp is what you repeat back
-                         to a mechanic asking when he sent it. Both, so neither is a calculation. -->
-                    <span class="msg-age" :class="level(m.received_at)">{{ age(m.received_at) }}</span>
-                  </span>
+                  <!-- No age here. This invoice has gone out, so nothing about it is waiting
+                       and a red "6h" would read as an alarm about finished work. -->
+                  <span class="msg-when">{{ when(m.received_at) }}</span>
                   <span class="msg-text">{{ m.body || '(no text — attachment only)' }}</span>
-                  <span v-if="(m.media || []).length" class="tag">
-                    {{ m.media.length }} attachment{{ m.media.length > 1 ? 's' : '' }}
-                  </span>
                 </span>
+                <SourceMessages :messages="[m]" />
               </div>
             </div>
           </div>

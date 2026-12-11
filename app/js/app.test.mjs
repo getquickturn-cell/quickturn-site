@@ -68,6 +68,8 @@ test('no template references a binding its setup() does not return', async () =>
     const component = (await import(`./components/${file}`)).default;
     const bindings = new Set(Object.keys(component.setup() || {}));
     for (const name of Object.keys(component.components || {})) bindings.add(name);
+    // A prop is on the instance too, so the template may read it without setup() returning it.
+    for (const name of Object.keys(component.props || {})) bindings.add(name);
 
     // `prefixIdentifiers` makes the compiler mark every identifier it resolves from the component
     // instance as `_ctx.<name>`, which is exactly the set a template needs setup() to provide.

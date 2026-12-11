@@ -16,9 +16,10 @@ import * as store from '../store.js';
 import { calc, money, num, pricesInProse } from '../core.js';
 import { renderInvoicePng } from '../render-invoice.js';
 import InvoicePaper from './InvoicePaper.js';
+import SourceMessages from './SourceMessages.js';
 
 export default {
-  components: { InvoicePaper },
+  components: { InvoicePaper, SourceMessages },
 
   setup() {
     const state = store.state;
@@ -26,6 +27,21 @@ export default {
     const showTruck = ref(false);
     const showDrafting = ref(false);
     const showHeard = ref(false);
+
+    /**
+     * The texts and voice memos this invoice was drafted from.
+     *
+     * Read from the inbox rather than from anything drafting left behind, so it still works after
+     * a reload, in another browser, and a week later -- which is when somebody comes back to
+     * re-check an invoice they were unsure about. Before the invoice is saved the ids are the
+     * ones picked in the queue; after it is saved the messages carry its id instead.
+     */
+    const sourceMessages = computed(() => {
+      if (state.draftMessageIds.length) {
+        return state.inbox.filter((m) => state.draftMessageIds.includes(m.id));
+      }
+      return state.editingId ? store.messagesFor(state.editingId) : [];
+    });
 
     // The mechanic this invoice bills as, which is whoever sent the texts behind it -- not
     // whoever the header picker is showing.
@@ -84,7 +100,7 @@ export default {
     }
 
     return {
-      state, notes, showTruck, showDrafting, draftingOpen, showHeard, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
+      state, notes, showTruck, showDrafting, draftingOpen, showHeard, sourceMessages, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
       money, num, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
@@ -129,11 +145,20 @@ export default {
           <ul><li v-for="(q, i) in state.questions" :key="i">{{ q }}</li></ul>
         </div>
 
-        <!-- The words the invoice was drafted from. A number misheard in a noisy shop becomes a
-             wrong amount, and this is the only place that is visible. -->
+        <!-- What the mechanic actually sent, beside the invoice built from it. Checking one
+             against the other is the whole job during the pilot, and it used to mean going back
+             to the queue in another tab. The recording is here too: a transcript can mishear a
+             number, and hearing it is the only way to catch that. -->
+        <div v-if="sourceMessages.length" class="sent-in">
+          <p class="sent-in-head">What the mechanic sent</p>
+          <SourceMessages :messages="sourceMessages" show-when />
+        </div>
+
+        <!-- Only while drafting, and only for anything the messages cannot show: a photo read
+             by the AI, or a memo that failed to transcribe. -->
         <template v-if="state.heard.length">
           <button class="btn link" @click="showHeard = !showHeard">
-            {{ showHeard ? 'Hide' : 'Show' }} what QuickTurn heard
+            {{ showHeard ? 'Hide' : 'Show' }} exactly what the AI was given
           </button>
           <div v-if="showHeard" class="note heard">
             <p v-for="(line, i) in state.heard" :key="i">{{ line }}</p>
