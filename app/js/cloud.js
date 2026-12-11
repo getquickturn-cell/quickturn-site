@@ -369,13 +369,30 @@ export async function pull(state) {
  * One request with a generous limit rather than three: at pilot volume — five mechanics, a
  * handful of jobs a day — the whole table is smaller than a single page of results.
  */
-export const loadInbox = () => rest(
-  'inbound_messages?select=id,received_at,from_phone,mechanic_id,body,media,status,invoice_id,transcript'
-  // What the automation last did with this text, so the queue can say so. Without it the
-  // team cannot tell an already-asked mechanic from an ignored one, and asks them again.
-  + ',auto_note'
-  + '&order=received_at.desc&limit=400',
-);
+const INBOX_COLS = 'id,received_at,from_phone,mechanic_id,body,media,status,invoice_id,transcript';
+
+/**
+ * The queue.
+ *
+ * `auto_note` is asked for separately from the rest, and that is about deploy order rather than
+ * taste. A PostgREST `select` is all or nothing: naming a column the database does not have yet
+ * fails the whole request with `42703`, and pushing to main ships this file the moment it lands
+ * while supabase/schema.sql has to be run by hand. Named inline, a push that got ahead of the SQL
+ * by five minutes would empty the queue for the whole team -- the one screen the pilot runs on.
+ *
+ * So: ask for it, and if the column is not there yet, ask again without it. One wasted round trip
+ * on an out-of-date database, and a queue that keeps working either way.
+ */
+export async function loadInbox() {
+  const tail = '&order=received_at.desc&limit=400';
+  try {
+    return await rest(`inbound_messages?select=${INBOX_COLS},auto_note${tail}`);
+  } catch (err) {
+    if (!/42703|auto_note/.test(String(err))) throw err;
+    console.warn('No auto_note column yet -- run supabase/schema.sql. Loading the queue without it.');
+    return await rest(`inbound_messages?select=${INBOX_COLS}${tail}`);
+  }
+}
 
 const setMessages = (ids, patch) => rest(`inbound_messages?id=in.(${ids.join(',')})`, {
   method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(patch),
