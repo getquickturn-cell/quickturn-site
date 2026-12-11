@@ -73,6 +73,18 @@ export const readSettings = (data) => {
     notifyOnNewJob: !!d.notifyOnNewJob,
     notifyNumbers: (Array.isArray(d.notifyNumbers) ? d.notifyNumbers : [])
       .map((n) => String(n == null ? '' : n)),
+
+    // Both of these default off, and `!!` is what guarantees it: a settings row written before
+    // these existed has no such key, and an absent key has to mean off. Defaulting either one
+    // on would switch automatic texting -- or automatic sending -- on for a live pilot the next
+    // time the app loaded, which is not a thing to discover by surprise.
+    //
+    // autoAskMissing  texts the mechanic back for the fields their job is missing.
+    // autoPilot       drafts, checks and sends the invoice with nobody looking at it. The pilot
+    //                 hand-checks every invoice, so this deliberately contradicts the pilot and
+    //                 is off until somebody decides otherwise.
+    autoAskMissing: !!d.autoAskMissing,
+    autoPilot: !!d.autoPilot,
   };
 };
 
@@ -366,6 +378,57 @@ export function pricesInProse(job) {
 }
 
 /**
+ * Which required fields are empty, as stable keys rather than prose.
+ *
+ * Split out of `missingRequired` because one set of rules now has two audiences who need
+ * different words for it. The review screen says "a PO number, or the no-PO box ticked", which
+ * means nothing to a mechanic reading a text message; the auto-ask reply has to say "the PO
+ * number, or reply NO PO". Keys let both be written from the same rules, so a field can never
+ * end up required on screen and never asked for over text.
+ *
+ * `prosePrices` is the one key with no fixed label -- it names the actual prices it found.
+ */
+export function missingFields(job) {
+  const keys = [];
+  if (!String(job.billTo || '').trim()) keys.push('billTo');
+  if (!String(job.work || '').trim()) keys.push('work');
+
+  // "labor hours or a flat price" — a job quoted as one agreed figure has no hours behind it,
+  // and demanding hours would block every invoice a mechanic bills that way.
+  const flatCharge = (job.extras || []).some((x) => num(x.amount));
+  if (!num(job.laborHours) && !flatCharge) keys.push('labor');
+
+  if (!String(job.date || '').trim()) keys.push('date');
+
+  // Fleet customers routinely will not pay an invoice without their PO on it, and an owner
+  // operator often has none at all. So this blocks on silence, not on absence.
+  if (!String(job.po || '').trim() && !job.noPo) keys.push('po');
+
+  for (const part of (job.parts || [])) {
+    // A customer-supplied part has no cost by definition, so it is not a missing one.
+    if (part.customerSupplied) continue;
+    if (String(part.desc || '').trim() && !num(part.cost)) {
+      keys.push('partCost');
+      break;
+    }
+  }
+
+  // A price sitting in the work description is money nobody is charged for.
+  if (pricesInProse(job).length) keys.push('prosePrices');
+
+  return keys;
+}
+
+const REVIEW_LABEL = {
+  billTo: 'who to bill',
+  work: 'what was done',
+  labor: 'labor hours or a flat charge',
+  date: 'job date',
+  po: 'a PO number, or the no-PO box ticked',
+  partCost: 'a cost for every part',
+};
+
+/**
  * Fields an invoice cannot be sent without, as plain-language labels for the review screen.
  *
  * Note what this is not: the AI's `questions` are things it would like confirmed. This is the
@@ -373,37 +436,9 @@ export function pricesInProse(job) {
  * but it is allowed to send "" for ones it could not find, so emptiness is what matters here.
  */
 export function missingRequired(job) {
-  const missing = [];
-  if (!String(job.billTo || '').trim()) missing.push('who to bill');
-  if (!String(job.work || '').trim()) missing.push('what was done');
-
-  // "labor hours or a flat price" — a job quoted as one agreed figure has no hours behind it,
-  // and demanding hours would block every invoice a mechanic bills that way.
-  const flatCharge = (job.extras || []).some((x) => num(x.amount));
-  if (!num(job.laborHours) && !flatCharge) missing.push('labor hours or a flat charge');
-
-  if (!String(job.date || '').trim()) missing.push('job date');
-
-  // Fleet customers routinely will not pay an invoice without their PO on it, and an owner
-  // operator often has none at all. So this blocks on silence, not on absence.
-  if (!String(job.po || '').trim() && !job.noPo) missing.push('a PO number, or the no-PO box ticked');
-
-  for (const part of (job.parts || [])) {
-    // A customer-supplied part has no cost by definition, so it is not a missing one.
-    if (part.customerSupplied) continue;
-    if (String(part.desc || '').trim() && !num(part.cost)) {
-      missing.push('a cost for every part');
-      break;
-    }
-  }
-
-  // A price sitting in the work description is money nobody is charged for.
-  const stranded = pricesInProse(job);
-  if (stranded.length) {
-    missing.push(`${stranded.join(' and ')} moved out of the description into a part or a charge`);
-  }
-
-  return missing;
+  return missingFields(job).map((key) => (key === 'prosePrices'
+    ? `${pricesInProse(job).join(' and ')} moved out of the description into a part or a charge`
+    : REVIEW_LABEL[key]));
 }
 
 /**
@@ -466,11 +501,30 @@ export function csvFor(invoices, profileFor) {
     const j = inv.job;
     const memo = [j.po && 'PO ' + j.po, j.unit && 'Unit ' + j.unit, j.vin && 'VIN ' + j.vin,
       j.mileage && j.mileage + ' mi'].filter(Boolean).join(' | ');
-    for (const l of calc(p, j).lines) {
-      rows.push([inv.number, j.billTo, toUS(j.date), toUS(j.date), p.terms || 'Due on receipt',
-        memo, l.kind, l.desc, l.qty, l.rate.toFixed(2), l.amount.toFixed(2),
-        l.taxable ? 'Y' : 'N', l.taxable ? num(p.partsTax) + '%' : ''].map(quote).join(','));
-    }
+    const { lines, tax } = calc(p, j);
+    const row = (kind, desc, qty, rate, amount, taxable) => rows.push(
+      [inv.number, j.billTo, toUS(j.date), toUS(j.date), p.terms || 'Due on receipt',
+        memo, kind, desc, qty, rate.toFixed(2), amount.toFixed(2),
+        taxable ? 'Y' : 'N', taxable ? num(p.partsTax) + '%' : ''].map(quote).join(','),
+    );
+
+    for (const l of lines) row(l.kind, l.desc, l.qty, l.rate, l.amount, l.taxable);
+
+    // Sales tax as its own line, because otherwise it is in the invoice and not in the books.
+    //
+    // This file used to emit the lines and stop, so the CSV added up to the pre-tax subtotal
+    // while the texted image showed subtotal plus tax. On an ordinary job -- two hours and a
+    // $210 alternator -- the image said $531.53 and the CSV said $512.50. The mechanic's books
+    // then understated that invoice by $19.03 and recorded no tax owed at all, silently, on
+    // every invoice with a taxable part on it.
+    //
+    // Why a plain line item rather than a tax column: QuickBooks Online US has no tax field in
+    // its invoice import, and if the mechanic has sales tax switched on in QuickBooks it refuses
+    // to import invoices at all. A line item is the only route that carries the money, and it is
+    // what the commercial QuickBooks integrations do for the same reason. The consequence, which
+    // the mechanic has to be told: QuickBooks will not file this tax for them, so the Utah
+    // return comes off this line and not off the Sales Tax Center.
+    if (tax) row('Sales Tax', `Sales tax on parts (${num(p.partsTax)}%)`, 1, tax, tax, false);
   }
   return rows.join('\r\n');
 }

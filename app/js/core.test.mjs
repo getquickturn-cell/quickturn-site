@@ -14,8 +14,16 @@ import {
   money, normPhone, num, pricesInProse, smsPhonesOf, today,
   compareDraft, correctionSummary,
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
-  readSettings, blankSettings, alertNumbers,
+  readSettings, blankSettings, alertNumbers, missingFields,
 } from './core.js';
+
+// The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
+// be checked against each other -- see the header of required.js for why a copy exists.
+import {
+  missingFields as serverMissingFields,
+  pricesInProse as serverPricesInProse,
+  askText, askable,
+} from '../../supabase/functions/_shared/required.js';
 
 /** The default rates a new mechanic starts with. */
 const RATES = blankProfile('p1');
@@ -604,7 +612,7 @@ test('csvFor() writes one QuickBooks row per line item', () => {
   }], () => RATES);
 
   const rows = csv.split('\r\n');
-  assert.equal(rows.length, 3, 'header, labor, part');
+  assert.equal(rows.length, 4, 'header, labor, part, and the sales tax on that part');
   assert.ok(rows[0].startsWith('InvoiceNo,Customer,InvoiceDate'));
   assert.ok(rows[1].includes('"11/19/2026"'), 'QuickBooks wants M/D/YYYY, not ISO');
   assert.ok(rows[1].includes('"PO PO-88 | Unit 417 | VIN 1FUJGLDR8CSBG1234"'));
@@ -612,6 +620,10 @@ test('csvFor() writes one QuickBooks row per line item', () => {
   assert.ok(rows[2].includes('"765.00"'), 'the part carries its marked-up rate');
   assert.ok(rows[2].includes('"Y"'), 'the part is taxed');
   assert.ok(rows[2].includes('"7.25%"'));
+
+  // 765.00 * 7.25% = 55.4625, which rounds to 55.46.
+  assert.ok(rows[3].includes('"Sales Tax"'), 'the tax the part attracted is its own row');
+  assert.ok(rows[3].includes('"55.46"'), 'and it carries the money, not just the rate');
 });
 
 test('csvFor() escapes a customer name containing a comma and a quote', () => {
@@ -632,10 +644,74 @@ test('csvFor() handles a blank date and a profile with no terms', () => {
   assert.ok(row.includes('"","","Due on receipt"'), 'terms falls back rather than importing blank');
 });
 
-test('blankSettings() starts off with nothing to text', () => {
+/**
+ * The invariant that matters about the CSV: it has to add up to the invoice.
+ *
+ * This is the check that was missing. `csvFor` emitted the line items and stopped, so every
+ * invoice carrying a taxable part produced a CSV totalling the pre-tax subtotal while the
+ * texted image showed the real total -- the mechanic's books understating that job, quietly,
+ * by exactly the sales tax. Asserting the sum rather than the row contents is the point: any
+ * future line type that calc() learns about is covered without touching this test.
+ */
+test('csvFor() adds up to the same total the mechanic texted their customer', () => {
+  const cases = [
+    ['taxable part and labor', { laborHours: 2, parts: [{ desc: 'Alternator', cost: 210, qty: 1 }] }],
+    ['labor only, no tax at all', { laborHours: 3 }],
+    ['parts only', { parts: [{ desc: 'Filter', cost: 40, qty: 2 }] }],
+    ['a customer-supplied part earns no tax', {
+      laborHours: 1, parts: [{ desc: 'Belt', cost: 0, qty: 1, customerSupplied: true }],
+    }],
+    ['drive time, road call and supplies alongside parts', {
+      laborHours: 1.5, driveHours: 1, roadCall: true,
+      parts: [{ desc: 'Starter', cost: 318.4, qty: 1 }],
+    }],
+    ['a flat charge with parts under it', {
+      extras: [{ desc: 'Agreed price', amount: 650 }],
+      parts: [{ desc: 'Hose', cost: 72.5, qty: 3 }],
+    }],
+  ];
+
+  for (const [name, overrides] of cases) {
+    const p = blankProfile('p1');
+    const j = job({ billTo: 'Acme Freight', work: 'Roadside repair', ...overrides });
+    const total = calc(p, j).total;
+
+    const sum = csvFor([{ number: 1001, job: j }], () => p)
+      .split('\r\n').slice(1)
+      .reduce((t, line) => t + num(line.split('","')[10]), 0);
+
+    assert.equal(cents(sum), total, `${name}: CSV sums to ${sum}, invoice says ${total}`);
+  }
+});
+
+test('csvFor() leaves out the tax line when there is no tax to charge', () => {
+  const p = { ...blankProfile('p1'), partsTax: 0 };
+  const j = job({ billTo: 'Acme', work: 'Oil', parts: [{ desc: 'Oil', cost: 60, qty: 1 }] });
+  const csv = csvFor([{ number: 1001, job: j }], () => p);
+  assert.ok(!csv.includes('Sales Tax'),
+    'a zero tax rate should not import a $0.00 tax line into the books');
+});
+
+test('csvFor() names the rate it actually charged on the tax line', () => {
+  const p = { ...blankProfile('p1'), partsTax: 7.25 };
+  const j = job({ billTo: 'Acme', work: 'Oil', parts: [{ desc: 'Oil', cost: 100, qty: 1 }] });
+  const taxRow = csvFor([{ number: 1001, job: j }], () => p)
+    .split('\r\n').find((r) => r.includes('Sales Tax'));
+  assert.ok(taxRow, 'there is a tax row');
+  assert.ok(taxRow.includes('Sales tax on parts (7.25%)'),
+    'the description says the rate, because QuickBooks will not be computing it');
+  assert.ok(taxRow.includes('"N",""'), 'the tax line is not itself taxable');
+});
+
+test('blankSettings() starts off with nothing to text and nothing automatic', () => {
   const s = blankSettings();
   assert.equal(s.notifyOnNewJob, false);
   assert.deepEqual(s.notifyNumbers, []);
+
+  // The two that act on a mechanic's behalf. A default of true here would start texting
+  // mechanics, or sending invoices nobody read, the next time the app loaded.
+  assert.equal(s.autoAskMissing, false);
+  assert.equal(s.autoPilot, false);
 });
 
 test('readSettings() copes with whatever shape the cloud column actually holds', () => {
@@ -643,13 +719,30 @@ test('readSettings() copes with whatever shape the cloud column actually holds',
   assert.deepEqual(readSettings({}), blankSettings(), 'a row nobody has saved into yet');
   assert.deepEqual(
     readSettings({ notifyOnNewJob: true, notifyNumbers: ['(303) 555-0100', 2] }),
-    { notifyOnNewJob: true, notifyNumbers: ['(303) 555-0100', '2'] },
+    {
+      notifyOnNewJob: true,
+      notifyNumbers: ['(303) 555-0100', '2'],
+      autoAskMissing: false,
+      autoPilot: false,
+    },
     'every entry is coerced to a string so the input it is bound to never chokes on a number',
   );
   assert.deepEqual(
     readSettings({ notifyOnNewJob: 'yes', notifyNumbers: 'not an array' }),
-    { notifyOnNewJob: true, notifyNumbers: [] },
+    { notifyOnNewJob: true, notifyNumbers: [], autoAskMissing: false, autoPilot: false },
     'a malformed column degrades to the safe default rather than throwing',
+  );
+
+  // A settings row saved before these two keys existed. Absent has to read as off, because
+  // that row is what every live project has until somebody opens Settings and saves.
+  const old = readSettings({ notifyOnNewJob: true, notifyNumbers: [] });
+  assert.equal(old.autoAskMissing, false, 'a row predating the toggle is not opted in by it');
+  assert.equal(old.autoPilot, false);
+
+  assert.deepEqual(
+    readSettings({ autoAskMissing: 1, autoPilot: 'on' }),
+    { notifyOnNewJob: false, notifyNumbers: [], autoAskMissing: true, autoPilot: true },
+    'a truthy value saved by hand still reads as on',
   );
 });
 
@@ -657,4 +750,122 @@ test('alertNumbers() only hands back numbers Twilio would actually accept', () =
   const s = { notifyNumbers: ['(303) 555-0100', '555-0100', '', 'not a phone', '13035550100'] };
   assert.deepEqual(alertNumbers(s), ['+13035550100'],
     'a real ten-digit number survives once, a half-typed one and text do not');
+});
+
+// ---------------------------------------------------------------------------
+// The browser rules and the Edge Function rules have to stay the same rules
+// ---------------------------------------------------------------------------
+
+/**
+ * Every job shape that changes the answer, crossed against the others.
+ *
+ * Built rather than listed because the point is coverage of the combinations: a rule that reads
+ * one field right in isolation and wrong next to another is exactly the drift this guards.
+ */
+function driftMatrix() {
+  const out = [];
+  for (const billTo of ['', 'Acme Freight']) {
+    for (const work of ['', 'Replaced the alternator', 'Put $30 of oil in it']) {
+      for (const labor of [{}, { laborHours: 2 }, { extras: [{ desc: 'Flat', amount: 400 }] }]) {
+        for (const date of ['', '2026-11-19']) {
+          for (const po of [{}, { po: '4471' }, { noPo: true }]) {
+            for (const parts of [
+              [],
+              [{ desc: 'Alternator', cost: 210 }],
+              [{ desc: 'Alternator', cost: 0 }],
+              [{ desc: 'Filter', cost: 0, customerSupplied: true }],
+              [{ desc: '', cost: 0 }],
+            ]) {
+              out.push({ ...blankJob(date), billTo, work, date, parts, ...labor, ...po });
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+test('the Edge Functions and the app agree on what a job is missing', () => {
+  const jobs = driftMatrix();
+  assert.ok(jobs.length > 500, `the matrix should be broad, got ${jobs.length}`);
+
+  for (const j of jobs) {
+    assert.deepEqual(
+      serverMissingFields(j), missingFields(j),
+      `required.js and core.js disagree on ${JSON.stringify(j)}`,
+    );
+    assert.deepEqual(serverPricesInProse(j), pricesInProse(j));
+  }
+});
+
+test('missingRequired() is still exactly the labels the review screen had', () => {
+  // The keys are new; these words are not. They are what the team reads on screen.
+  //
+  // No 'job date' in this list, and that is not an omission: `blankJob` falls back to today, so
+  // a job built through the app always carries a date and that rule never fires. It is kept
+  // because a draft assembled anywhere else can still arrive without one.
+  assert.deepEqual(missingRequired(blankJob('')), [
+    'who to bill', 'what was done', 'labor hours or a flat charge',
+    'a PO number, or the no-PO box ticked',
+  ]);
+  assert.deepEqual(missingFields({}), [
+    'billTo', 'work', 'labor', 'date', 'po',
+  ], 'a bare object, with no blankJob default under it, does report the date');
+  assert.deepEqual(
+    missingRequired(job({ billTo: 'A', work: 'Put $30 of oil in', laborHours: 1, noPo: true })),
+    ['$30 moved out of the description into a part or a charge'],
+    'the prose-price label still names the price it found',
+  );
+});
+
+test('askText() asks a mechanic only what a mechanic can answer', () => {
+  assert.equal(askText([]), '', 'nothing missing, nothing sent');
+
+  // The one case that must stay silent. A price our parser left in the description is our bug;
+  // asking the mechanic to resend it gets the same words back.
+  assert.deepEqual(askable(['prosePrices']), []);
+  assert.equal(askText(['prosePrices']), '',
+    'a stranded price is for a human to fix, not something to text about');
+
+  assert.equal(
+    askText(['billTo']),
+    'QuickTurn: almost got your invoice. Still need: who to bill. Just text it back.',
+    'one missing field reads as a sentence, not a list of one',
+  );
+
+  const two = askText(['billTo', 'po']);
+  assert.ok(two.includes('1. Who to bill') && two.includes('2. PO number (or reply NO PO)'));
+  assert.ok(two.includes('Just text them back.'));
+
+  // A stranded price alongside real gaps drops out of the list but does not silence it.
+  assert.equal(askText(['billTo', 'prosePrices']), askText(['billTo']));
+});
+
+test('askText() stays inside GSM-7 so one text does not bill as three', () => {
+  // A US carrier sends GSM-7 at 160 characters a segment. One character outside it -- a curly
+  // quote, an em-dash, the kind of thing an editor substitutes without being asked -- drops the
+  // whole message to UCS-2 at 70 characters, so a one-part ask quietly becomes a three-part one
+  // and bills that way. Every printable ASCII character is safe (a few cost two characters via
+  // the extension table, none force UCS-2), so the check is simply: nothing exotic.
+  const safe = (ch) => {
+    const c = ch.charCodeAt(0);
+    return c === 10 || c === 13 || (c >= 32 && c <= 126);
+  };
+
+  for (const keys of [
+    ['billTo'], ['work'], ['labor'], ['date'], ['po'], ['partCost'],
+    ['billTo', 'work', 'labor', 'date', 'po', 'partCost'],
+  ]) {
+    const text = askText(keys);
+    for (const ch of text) {
+      assert.ok(safe(ch), `non-GSM-7 character ${JSON.stringify(ch)} in: ${text}`);
+    }
+  }
+});
+
+test('askText() fits every combination into a sane number of segments', () => {
+  // All six at once is the worst case and still has to arrive as a readable text.
+  const worst = askText(['billTo', 'work', 'labor', 'date', 'po', 'partCost']);
+  assert.ok(worst.length < 320, `six asks should fit two segments, got ${worst.length}`);
 });
