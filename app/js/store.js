@@ -1064,6 +1064,25 @@ export async function draftWithAI(notes = '') {
     toast(merged.questions.length
       ? 'Drafted — ' + merged.questions.length + ' thing(s) to confirm'
       : 'Drafted — check every line');
+
+    // Pick up what drafting just wrote to the texts themselves -- the transcript above all.
+    //
+    // A voice memo is transcribed during drafting and nowhere else, and the words are saved
+    // onto the message row by the function. The copy of that row in this browser was loaded
+    // before any of that happened, so it still says there is no transcript. Both the queue and
+    // the review screen read those rows, so neither showed what the memo said until the
+    // sixty-second poll happened to come round -- which made it look intermittent rather than
+    // broken, and left the one check on a misheard number invisible exactly when it is needed.
+    //
+    // Deliberately last, and deliberately not fatal: the draft is already on screen, and a
+    // failure here must not turn a finished draft into an error. `state.busy` is still 'draft'
+    // until the finally below, which is what keeps the reply fold-in inside this refresh from
+    // starting a second AI call on top of the one that just finished.
+    try {
+      await refreshInbox();
+    } catch (err) {
+      console.error('transcript refresh', err);
+    }
   } catch (err) {
     console.error(err);
     toast('Could not reach QuickTurn AI. Check your connection.');

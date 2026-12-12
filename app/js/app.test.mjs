@@ -714,6 +714,35 @@ test('the unreadable-attachment guard still matches what the drafting path write
   }
 });
 
+test('a finished draft refetches the texts, so a transcript is never a stale null', async () => {
+  // A voice memo is transcribed during drafting and nowhere else, and the words are written
+  // onto the message row by the edge function. The browser's copy of that row was loaded before
+  // any of that, so it still says transcript: null -- and the queue and the review screen both
+  // read those rows. Without a refetch the words only appeared when the sixty-second poll
+  // happened to land first, which reads as "it worked yesterday" rather than as a bug.
+  //
+  // Source-level because the real thing needs a signed-in cloud this suite does not have. It
+  // checks the call sits inside draftWithAI's success path, not merely somewhere in the file:
+  // refreshInbox is called from eight other places and searching the whole file would pass
+  // whatever draftWithAI does.
+  const src = await readFile(join(here, 'store.js'), 'utf8');
+
+  const at = src.indexOf('export async function draftWithAI');
+  assert.ok(at > 0, 'draftWithAI should still be there');
+  const after = src.indexOf('\nexport ', at + 10);
+  const body = src.slice(at, after > 0 ? after : src.length);
+
+  assert.ok(/refreshInbox\(\)/.test(body),
+    'drafting no longer refetches the texts, so a transcript will not reach the screen');
+
+  // After the draft is applied, not before it. Refetching first would race the function's own
+  // write and pick up the very null it is supposed to replace.
+  const applied = body.indexOf('state.view = \'review\'');
+  assert.ok(applied > 0, 'the success path should still switch to the review screen');
+  assert.ok(body.indexOf('refreshInbox()') > applied,
+    'the refetch has to come after the draft lands, or it reads the row before the write');
+});
+
 test('the text history shows one mechanic, both sides, newest first', async () => {
   // The panel above the message box. Offline here, which is also the state it has to survive:
   // our own sent texts come from the cloud, theirs are already in the queue, and a signed-out
