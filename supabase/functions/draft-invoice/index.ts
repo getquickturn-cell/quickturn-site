@@ -268,6 +268,14 @@ async function sendInvoice(body: Record<string, unknown>, supaUrl: string): Prom
     invoiceId: String(body.invoiceId ?? "") || null, to, twilioSid: tj.sid, twilioStatus: tj.status,
     bytes: bin.length, at: new Date().toISOString(),
   }));
+  await recordOutbound(supaUrl, {
+    to,
+    body: text,
+    kind: "invoice",
+    mechanicId: String(body.mechanicId ?? "") || null,
+    invoiceId: String(body.invoiceId ?? "") || null,
+    twilioSid: tj.sid ? String(tj.sid) : null,
+  });
   return json({ sent: true, sid: tj.sid, status: tj.status });
 }
 
@@ -549,18 +557,31 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
 const SETTLE_MINUTES = Number(Deno.env.get("AUTO_SETTLE_MINUTES") ?? "3") || 3;
 
 /**
- * How many times the automation may act on one batch before leaving it to a person.
+ * How many passes the automation may FAIL to finish on one batch before leaving it to a person.
  *
- * Two: the mechanic is asked once, then asked once more if their reply still leaves something
- * out. A third ask is a conversation the robot is not winning, and a mechanic who has been
- * texted three times by a machine stops reading any of them.
+ * Two, and only failures count. A draft that errored, a render that would not draw, a profile
+ * with gaps -- each spends one, and running out means the job belongs to a person now.
+ *
+ * Asks are counted separately, by MAX_AUTO_ASKS. Sharing one number looked tidy and was wrong:
+ * one failed draft plus one successful ask capped the batch, so when the mechanic answered the
+ * question we had just texted them, the automation had already stopped listening.
  */
 const MAX_AUTO_TRIES = 2;
+
+/**
+ * How many questions the automation may text about one batch.
+ *
+ * Two: asked once, then asked once more if the reply still leaves something out. A third ask is
+ * a conversation the robot is not winning, and a mechanic texted three times by a machine stops
+ * reading any of them.
+ */
+const MAX_AUTO_ASKS = 2;
 
 type AutoRun = {
   ids: number[];
   to: string;
   tries: number;
+  asks: number;
   autoAsk: boolean;
   autoPilot: boolean;
   mechanicId: string;
@@ -626,6 +647,9 @@ async function askForMissing(body: Record<string, unknown>, supaUrl: string): Pr
 
   const err = await sendText(to, text);
   if (err) return json({ error: err }, 502);
+  await recordOutbound(supaUrl, {
+    to, body: text, kind: "ask", mechanicId: String(body.mechanicId ?? "") || null,
+  });
 
   const ids = Array.isArray(body.messageIds)
     ? body.messageIds.slice(0, 30).map(Number).filter(Boolean)
@@ -665,33 +689,80 @@ async function sendText(to: string, text: string): Promise<string | null> {
 }
 
 /**
+ * Keep a copy of a text QuickTurn sent, so the conversation has both sides in it.
+ *
+ * Called after the send, never before: a row saying we texted a mechanic when Twilio refused
+ * would send whoever reads the thread looking for a reply to a question nobody got.
+ *
+ * Never allowed to throw, and never allowed to fail the caller. The text has already arrived on
+ * the mechanic's phone by this point -- returning an error because the copy did not save would
+ * get them texted a second time, which is the exact harm the record exists to prevent.
+ */
+async function recordOutbound(supaUrl: string, row: {
+  to: string;
+  body: string;
+  kind: "ask" | "invoice" | "ack" | "welcome";
+  mechanicId?: string | null;
+  invoiceId?: string | null;
+  twilioSid?: string | null;
+}): Promise<void> {
+  try {
+    const r = await fetch(`${supaUrl}/rest/v1/outbound_messages`, {
+      method: "POST",
+      headers: { ...svcHeaders(), Prefer: "return=minimal" },
+      body: JSON.stringify([{
+        to_phone: row.to,
+        mechanic_id: row.mechanicId || null,
+        body: row.body.slice(0, 1600),
+        kind: row.kind,
+        invoice_id: row.invoiceId || null,
+        twilio_sid: row.twilioSid || null,
+      }]),
+    });
+    // The usual cause is supabase/schema.sql not having been run since this shipped.
+    if (!r.ok) console.error("Could not record the sent text", r.status, (await r.text()).slice(0, 200));
+  } catch (e) {
+    console.error("Could not record the sent text", String(e));
+  }
+}
+
+/**
  * Write down that the automation acted, so the next tick leaves this batch alone.
  *
- * `auto_tries` is set rather than incremented because PostgREST cannot express "+1". The count
+ * The counters are set rather than incremented because PostgREST cannot express "+1". The counts
  * came from the candidate query moments ago, and writing the same value to every message in the
- * batch is what keeps the batch's max meaningful once a reply -- which arrives with auto_tries
+ * batch is what keeps the batch's max meaningful once a reply -- which arrives with both counters
  * at 0 -- joins it.
+ *
+ * Which counter moves depends on what happened, and that is the whole point of having two. A
+ * failure spends a try. A question spends an ask and HANDS THE TRY BACK, because the run claims
+ * a try up front to survive a crash mid-draft -- and once the question is in the mechanic's
+ * hands, the run did not crash. Setting rather than incrementing is what makes giving it back
+ * possible at all.
  *
  * Never allowed to throw. Failing to record the work would be worse than the work failing: the
  * next tick would ask the mechanic the same question again.
  */
 async function markAuto(
   supaUrl: string,
-  ids: number[],
-  tries: number,
+  run: { ids: number[]; tries: number; asks: number },
   note: string,
   asked = false,
 ): Promise<void> {
+  const { ids, tries, asks } = run;
   if (!ids.length) return;
   const patch: Record<string, unknown> = {
     auto_at: new Date().toISOString(),
-    auto_tries: tries + 1,
     auto_note: note.slice(0, 300),
+    auto_tries: asked ? tries : tries + 1,
   };
   // Only when a question actually went out. sms-inbound uses this to tell a mechanic's reply
   // apart from a new job, and marking it on a batch we merely looked at would make every later
   // job from that mechanic look like a reply.
-  if (asked) patch.asked_at = new Date().toISOString();
+  if (asked) {
+    patch.asked_at = new Date().toISOString();
+    patch.ask_tries = asks + 1;
+  }
 
   await fetch(`${supaUrl}/rest/v1/inbound_messages?id=in.(${ids.join(",")})`, {
     method: "PATCH",
@@ -719,7 +790,11 @@ async function pickAutoBatch(supaUrl: string): Promise<AutoRun | null> {
   const c = await fetch(`${supaUrl}/rest/v1/rpc/auto_job_candidates`, {
     method: "POST",
     headers: h,
-    body: JSON.stringify({ settle_minutes: SETTLE_MINUTES, max_tries: MAX_AUTO_TRIES }),
+    body: JSON.stringify({
+      settle_minutes: SETTLE_MINUTES,
+      max_tries: MAX_AUTO_TRIES,
+      max_asks: MAX_AUTO_ASKS,
+    }),
   });
   if (!c.ok) {
     // The usual cause is supabase/schema.sql not having been run since this shipped.
@@ -765,6 +840,9 @@ async function pickAutoBatch(supaUrl: string): Promise<AutoRun | null> {
     ids: msgs.map((r: Record<string, unknown>) => Number(r.id)).filter(Boolean),
     to,
     tries: Number(first.tries ?? 0),
+    // Absent on an old RPC that has not been replaced yet, which reads as 0 and simply means
+    // no ask has been counted -- the ask cap then rests on max_tries alone, as it used to.
+    asks: Number(first.asks ?? 0),
     autoAsk,
     autoPilot,
     mechanicId,
@@ -881,7 +959,7 @@ async function autoSend(
   if (!check.ok) {
     const why = check.problems.slice(0, 4).join("; ") || "the check did not pass";
     console.log("Autopilot held an invoice back", JSON.stringify({ mechanicId: run.mechanicId, why }));
-    await markAuto(supaUrl, run.ids, run.tries, `Autopilot held this back: ${why}`);
+    await markAuto(supaUrl, run, `Autopilot held this back: ${why}`);
     return json({ ok: true, did: "held back", problems: check.problems });
   }
 
@@ -892,7 +970,7 @@ async function autoSend(
     renderer = await import("../_shared/render-png.ts") as unknown as Record<string, Function>;
   } catch (e) {
     console.error("Autopilot cannot render on this deploy", String(e));
-    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not render the invoice; needs a person");
+    await markAuto(supaUrl, run, "Autopilot could not render the invoice; needs a person");
     return json({ ok: false, error: "The invoice renderer is not available in this deploy." }, 500);
   }
 
@@ -915,14 +993,14 @@ async function autoSend(
     console.log("Autopilot held back an invoice from an unfinished profile", JSON.stringify({
       mechanicId: run.mechanicId, gaps,
     }));
-    await markAuto(supaUrl, run.ids, run.tries, `The mechanic's profile still needs: ${gaps.join(", ")}`);
+    await markAuto(supaUrl, run, `The mechanic's profile still needs: ${gaps.join(", ")}`);
     return json({ ok: false, did: "profile incomplete", gaps }, 500);
   }
 
   // An archived mechanic is one the team has put away. Nothing should be going out in their
   // name, least of all unattended.
   if (profile.archived) {
-    await markAuto(supaUrl, run.ids, run.tries, "That mechanic is archived; needs a person");
+    await markAuto(supaUrl, run, "That mechanic is archived; needs a person");
     return json({ ok: false, did: "archived" }, 500);
   }
 
@@ -930,7 +1008,7 @@ async function autoSend(
   // mapped onto nothing, a profile with no rates -- a person should look at it.
   if (!(totals.total > 0)) {
     console.error("Autopilot refused a zero-total invoice", JSON.stringify({ mechanicId: run.mechanicId }));
-    await markAuto(supaUrl, run.ids, run.tries, "Autopilot got a $0.00 total; needs a person");
+    await markAuto(supaUrl, run, "Autopilot got a $0.00 total; needs a person");
     return json({ ok: false, did: "zero total" }, 500);
   }
 
@@ -948,7 +1026,7 @@ async function autoSend(
     if (got) number = got;
   } else {
     console.error("Autopilot could not reserve an invoice number", rn.status);
-    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not reserve an invoice number");
+    await markAuto(supaUrl, run, "Autopilot could not reserve an invoice number");
     return json({ ok: false, error: "Could not reserve an invoice number." }, 500);
   }
 
@@ -959,7 +1037,7 @@ async function autoSend(
     png = await renderer.renderInvoicePng(profile, invoice) as string;
   } catch (e) {
     console.error("Autopilot render failed", String(e));
-    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not draw the invoice; needs a person");
+    await markAuto(supaUrl, run, "Autopilot could not draw the invoice; needs a person");
     return json({ ok: false, error: "Could not draw the invoice." }, 500);
   }
 
@@ -976,7 +1054,7 @@ async function autoSend(
   });
   if (!ins.ok) {
     console.error("Autopilot could not save the invoice", ins.status, (await ins.text()).slice(0, 300));
-    await markAuto(supaUrl, run.ids, run.tries, "Autopilot could not save the invoice");
+    await markAuto(supaUrl, run, "Autopilot could not save the invoice");
     return json({ ok: false, error: "Could not save the invoice." }, 500);
   }
 
@@ -987,7 +1065,7 @@ async function autoSend(
   if (!sent.ok) {
     const detail = await sent.text().catch(() => "");
     console.error("Autopilot could not text the invoice", detail.slice(0, 300));
-    await markAuto(supaUrl, run.ids, run.tries, "Autopilot drew the invoice but could not text it");
+    await markAuto(supaUrl, run, "Autopilot drew the invoice but could not text it");
     return json({ ok: false, error: "Could not text the invoice." }, 502);
   }
 
@@ -1076,7 +1154,7 @@ async function finishAuto(
     console.log("Autopilot would not ask over an unreadable attachment", JSON.stringify({
       mechanicId: run.mechanicId, missing,
     }));
-    await markAuto(supaUrl, run.ids, run.tries,
+    await markAuto(supaUrl, run,
       "Something attached could not be read, so the gaps may already be answered; needs a person");
     return json({ ok: true, did: "left for a person", missing, why: "unreadable attachment" });
   }
@@ -1086,7 +1164,7 @@ async function finishAuto(
     if (!text) {
       // Everything missing is something only a person can resolve -- a price our own parser
       // left stranded in the description, say. Asking the mechanic would get the same words.
-      await markAuto(supaUrl, run.ids, run.tries, `Needs a person: ${missing.join(", ")}`);
+      await markAuto(supaUrl, run, `Needs a person: ${missing.join(", ")}`);
       return json({ ok: true, did: "left for a person", missing });
     }
     const err = await sendText(run.to, text);
@@ -1094,14 +1172,17 @@ async function finishAuto(
       console.error("Auto-ask could not text the mechanic", err);
       return json({ ok: false, error: err }, 502);
     }
+    await recordOutbound(supaUrl, {
+      to: run.to, body: text, kind: "ask", mechanicId: run.mechanicId,
+    });
     const asked = askable(missing).join(", ");
     console.log("Auto-asked a mechanic", JSON.stringify({ mechanicId: run.mechanicId, to: run.to, asked }));
-    await markAuto(supaUrl, run.ids, run.tries, `Asked the mechanic for: ${asked}`, true);
+    await markAuto(supaUrl, run, `Asked the mechanic for: ${asked}`, true);
     return json({ ok: true, did: "asked", missing });
   }
 
   if (!run.autoPilot) {
-    await markAuto(supaUrl, run.ids, run.tries, "Nothing missing; ready to review");
+    await markAuto(supaUrl, run, "Nothing missing; ready to review");
     return json({ ok: true, did: "ready to review" });
   }
 
@@ -1153,7 +1234,7 @@ Deno.serve(async (req) => {
       //
       // `markAuto` writes tries + 1 rather than incrementing, so the calls further down that
       // pass the same `tries` land on the same number. Claiming is idempotent, not cumulative.
-      await markAuto(supaUrl, autoRun.ids, autoRun.tries, "QuickTurn is working on this job");
+      await markAuto(supaUrl, autoRun, "QuickTurn is working on this job");
 
       // Hand the batch to the ordinary drafting path below by pretending to be the request the
       // app makes. Everything from here is the same code that drafts for a person, which is the
@@ -1322,7 +1403,7 @@ Deno.serve(async (req) => {
     }
     if (!hasContent(draft)) {
       if (autoRun) {
-        await markAuto(supaUrl, autoRun.ids, autoRun.tries, "The AI returned no draft; needs a person");
+        await markAuto(supaUrl, autoRun, "The AI returned no draft; needs a person");
         return json({ ok: false, did: "no draft" }, 502);
       }
       return json({ error: "QuickTurn AI didn't return a draft. Try again." }, 502);

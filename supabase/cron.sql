@@ -120,7 +120,7 @@ where status = 'new'
 order by received_at asc;
 
 -- What the automation has been doing, and what it decided to leave alone.
-select id, from_phone, received_at, auto_at, auto_tries, auto_note, status
+select id, from_phone, received_at, auto_at, auto_tries, ask_tries, asked_at, auto_note, status
 from public.inbound_messages
 where auto_at is not null
 order by auto_at desc

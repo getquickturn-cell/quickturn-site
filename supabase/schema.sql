@@ -218,6 +218,18 @@ alter table public.inbound_messages add column if not exists auto_note  text;
 -- and an alert that cries new job for a reply stops meaning anything.
 alter table public.inbound_messages add column if not exists asked_at timestamptz;
 
+-- How many questions QuickTurn has texted this mechanic about this job.
+--
+-- Counted apart from auto_tries because the two measure opposite things. auto_tries is a
+-- give-up budget: it counts passes the automation could not finish, and spending it is how a
+-- job stops being the robot's problem. An ask is the automation working -- the mechanic now has
+-- the question, and the batch is waiting on them, not broken.
+--
+-- Sharing one budget broke the loop in a way the live data showed plainly: a draft that failed
+-- on Dec 12 spent one try, the ask that followed spent the other, and the batch hit the cap
+-- while the mechanic was still typing. Their reply had nowhere to land.
+alter table public.inbound_messages add column if not exists ask_tries integer not null default 0;
+
 create index if not exists inbound_auto_idx
   on public.inbound_messages (mechanic_id, received_at)
   where status = 'new' and mechanic_id is not null;
@@ -236,8 +248,24 @@ create index if not exists inbound_auto_idx
 --
 -- The `newest > auto_at` test is what makes a mechanic's reply re-open a batch while leaving a
 -- batch nobody has answered alone.
-create or replace function public.auto_job_candidates(settle_minutes integer, max_tries integer)
-returns table (mechanic_id text, newest timestamptz, tries integer)
+--
+-- Two separate budgets, because they ration two different things. `max_tries` is the give-up
+-- count: passes the automation could not finish. `max_asks` is how many questions the mechanic
+-- is willing to read. A job can be asked about twice and still be nobody's failure, and a job
+-- that failed twice should not also get to ask.
+
+-- The return type gains a column, and `create or replace` cannot widen one -- so drop the old
+-- shape first. The new `max_asks` carries a default so that a two-argument call still resolves:
+-- between running this file and deploying the function, the old code keeps working instead of
+-- failing every tick. Dropping is also what stops the two-argument call going ambiguous.
+drop function if exists public.auto_job_candidates(integer, integer);
+
+create or replace function public.auto_job_candidates(
+  settle_minutes integer,
+  max_tries integer,
+  max_asks integer default 2
+)
+returns table (mechanic_id text, newest timestamptz, tries integer, asks integer)
 language sql
 stable
 security definer
@@ -245,7 +273,8 @@ set search_path = public
 as $$
   select m.mechanic_id,
          max(m.received_at)                  as newest,
-         coalesce(max(m.auto_tries), 0)      as tries
+         coalesce(max(m.auto_tries), 0)      as tries,
+         coalesce(max(m.ask_tries), 0)       as asks
   from public.inbound_messages m
   where m.status = 'new' and m.mechanic_id is not null
   group by m.mechanic_id
@@ -254,13 +283,16 @@ as $$
      and max(m.received_at) > coalesce(max(m.auto_at), '-infinity'::timestamptz)
      -- Given up on. A job the automation could not finish is a job for a person.
      and coalesce(max(m.auto_tries), 0) < max_tries
+     -- Asked enough. Being asked a third time by a machine is what makes a mechanic stop
+     -- reading all of them.
+     and coalesce(max(m.ask_tries), 0) < max_asks
   order by max(m.received_at) asc
 $$;
 
 -- Only the schedule calls this, and it calls it with the service role, which bypasses RLS and
 -- every grant below. Granted to authenticated as well so the team can run it by hand to see
 -- what the automation would pick up, which is the only way to check it without waiting.
-grant execute on function public.auto_job_candidates(integer, integer) to authenticated;
+grant execute on function public.auto_job_candidates(integer, integer, integer) to authenticated;
 
 alter table public.mechanics        enable row level security;
 alter table public.invoices         enable row level security;
@@ -277,3 +309,35 @@ create policy "team read messages" on public.inbound_messages for select to auth
 drop policy if exists "team update messages" on public.inbound_messages;
 create policy "team update messages" on public.inbound_messages for update to authenticated using (true) with check (true);
 -- Inserts come only from the sms-inbound function (service role bypasses RLS).
+
+-- Every text QuickTurn sends a mechanic.
+--
+-- Until this existed the database held one side of every conversation. The review screen could
+-- show what a mechanic sent and not what we asked them, which is the half that explains the
+-- other half: a reply reading "koby, 34 each" is meaningless without the question above it, and
+-- a person deciding whether to text a mechanic again needs to know what they were already sent.
+--
+-- A separate table rather than a direction column on inbound_messages, because that table is
+-- load-bearing for the automation -- the candidate query, the settle window and both counters
+-- all read `status = 'new'` rows as a batch of a mechanic's incoming texts. An outbound row
+-- sitting in there would be picked up as a job to draft.
+create table if not exists public.outbound_messages (
+  id          bigint generated always as identity primary key,
+  sent_at     timestamptz not null default now(),
+  to_phone    text not null,
+  mechanic_id text references public.mechanics(id) on delete set null,
+  body        text,
+  -- ask | invoice | ack | welcome. What the text was for, so the thread can show the shape of
+  -- a conversation without anyone reading every word.
+  kind        text not null default 'ask',
+  invoice_id  text references public.invoices(id) on delete set null,
+  twilio_sid  text
+);
+create index if not exists outbound_mechanic_idx
+  on public.outbound_messages (mechanic_id, sent_at desc);
+
+alter table public.outbound_messages enable row level security;
+drop policy if exists "team read outbound" on public.outbound_messages;
+create policy "team read outbound" on public.outbound_messages for select to authenticated using (true);
+-- Inserts come only from the edge functions (service role bypasses RLS). Nothing in the app
+-- writes here: a row claiming a text was sent when none was is worse than no row at all.
