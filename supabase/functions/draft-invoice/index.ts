@@ -9,7 +9,7 @@
 //   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN   to download texted photos and voice memos, and to text invoices back
 //   TWILIO_MESSAGING_SERVICE_SID   optional; defaults to the "QuickTurn Texting" service
 //
-//   AUTO_SETTLE_MINUTES  optional; defaults to 4. How long a mechanic's texts must stop arriving
+//   AUTO_SETTLE_MINUTES  optional; defaults to 3. How long a mechanic's texts must stop arriving
 //                        before the automation treats the batch as finished
 //
 // Jobs: draft an invoice (default), {action:"send"} to text a finished invoice image to a
@@ -538,8 +538,14 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
  * text of a burst because the mechanic is owed an answer straight away. Drafting has to wait
  * for the LAST one: a mechanic describing a job sends four texts and a photo over two minutes,
  * and drafting from the first of them invoices a fraction of the job.
+ *
+ * Three minutes, down from four, because a mechanic who left out the PO is still sitting in the
+ * truck and an answer they get after driving off is no use. Three is still longer than the
+ * couple of minutes a burst takes, which is the number that actually matters -- the floor here
+ * is "longer than a mechanic's pause for thought", not "as short as possible". Anyone who wants
+ * it back can set AUTO_SETTLE_MINUTES without a deploy.
  */
-const SETTLE_MINUTES = Number(Deno.env.get("AUTO_SETTLE_MINUTES") ?? "4") || 4;
+const SETTLE_MINUTES = Number(Deno.env.get("AUTO_SETTLE_MINUTES") ?? "3") || 3;
 
 /**
  * How many times the automation may act on one batch before leaving it to a person.

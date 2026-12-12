@@ -62,9 +62,13 @@ select cron.schedule(
 -- function reads the toggles on every run and does nothing when both are off, at the cost of one
 -- small query -- so an installed schedule is not a committed decision.
 --
--- Every five minutes rather than every thirty. A mechanic who has just texted a job and left out
+-- Every two minutes rather than every thirty. A mechanic who has just texted a job and left out
 -- the PO is still sitting in the truck; an answer half an hour later arrives after they have
--- driven off. Five minutes on top of the four-minute settle means the ask lands inside ten.
+-- driven off. Two minutes on top of the three-minute settle puts the ask inside five.
+--
+-- Checking this often is close to free. A tick with nothing to do is two small queries; only a
+-- tick that finds a settled batch costs an AI draft, and it still takes at most one batch and
+-- gives up after two tries. The expensive thing is drafting, not looking.
 --
 -- Each run handles at most ONE mechanic's batch, which is what makes a bad day cheap: a stuck
 -- job costs one draft per five minutes and stops entirely after two tries, rather than racing
@@ -75,7 +79,7 @@ where exists (select 1 from cron.job where jobname = 'quickturn-auto-process');
 
 select cron.schedule(
   'quickturn-auto-process',
-  '*/5 * * * *',
+  '*/2 * * * *',
   $$
   select net.http_post(
     url := 'https://updrhpwrbjtmqjoniwum.supabase.co/functions/v1/draft-invoice',
