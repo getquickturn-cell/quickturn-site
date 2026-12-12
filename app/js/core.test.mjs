@@ -505,6 +505,58 @@ test('applyDraft() leaves an existing parts list alone', () => {
     'untouched, so it keeps exactly the shape it had');
 });
 
+test('applyDraft() takes a price the mechanic texted back for a line that already exists', () => {
+  // Live on Dec 12. QuickTurn asked for who to bill and the cost of the hose clamps; the
+  // mechanic answered both in one text; the invoice took the name and still said the cost was
+  // missing. The parts array was adopted only when the job had no parts, so the whole array --
+  // and the price in it -- was dropped. A mechanic who answers and gets asked again stops
+  // answering, which costs far more than the field did.
+  const asked = job({
+    billTo: '', work: 'Replaced radiator hose', laborHours: 2, date: '2026-12-12', po: '4417',
+    parts: [{ desc: 'hose clamps', qty: 2, cost: 0 }],
+  });
+  const { job: filled } = applyDraft(asked, {
+    billTo: 'Koby', parts: [{ desc: 'hose clamps', qty: 2, cost: 34 }],
+  });
+  assert.equal(filled.parts[0].cost, 34, 'the answer must land on the line it answers');
+  assert.equal(filled.parts[0].qty, 2, 'and change nothing else about that line');
+  assert.deepEqual(missingRequired(filled), [], 'the job is complete once both answers land');
+
+  // The model rewords descriptions constantly. One gap and one price is unambiguous, because
+  // the text we sent named the part.
+  const reworded = applyDraft(asked, { parts: [{ desc: 'clamps', cost: 34 }] }).job;
+  assert.equal(reworded.parts[0].cost, 34);
+
+  // A figure the mechanic typed is final. Same rule as every other field in the merge.
+  const typed = job({ parts: [{ desc: 'hose clamps', qty: 2, cost: 12 }] });
+  assert.equal(applyDraft(typed, { parts: [{ desc: 'hose clamps', cost: 34 }] }).job.parts[0].cost,
+    12, 'the draft never overwrites a price someone entered');
+
+  // Two lines waiting and two prices offered: matched by name, never by position.
+  const pair = job({ parts: [{ desc: 'coolant', qty: 1, cost: 0 }, { desc: 'hose clamps', qty: 2, cost: 0 }] });
+  const byName = applyDraft(pair, {
+    parts: [{ desc: 'hose clamps', cost: 34 }, { desc: 'coolant', cost: 19 }],
+  }).job;
+  assert.deepEqual(byName.parts.map((p) => p.cost), [19, 34], 'order of the draft must not decide');
+
+  // Two gaps and one price that matches neither. This is where guessing would put a number on
+  // the wrong line and text it to a customer, so it must refuse and leave the job blocked.
+  const guessed = applyDraft(pair, { parts: [{ desc: 'something else', cost: 34 }] }).job;
+  assert.deepEqual(guessed.parts.map((p) => p.cost), [0, 0],
+    'an unmatchable price is left out rather than put on a line at random');
+  assert.ok(missingRequired(guessed).includes('a cost for every part'));
+});
+
+test('applyDraft() fills a missing amount on an extra the same way', () => {
+  // Same array-shaped bug, quieter: an extra carrying an amount is what satisfies "labor hours
+  // or a flat price", so a dropped amount leaves the job blocked on labor.
+  const asked = job({ laborHours: 0, extras: [{ desc: 'Shop fee', amount: 0 }] });
+  assert.ok(missingRequired(asked).some((m) => /hours|price/i.test(m)));
+  const { job: filled } = applyDraft(asked, { extras: [{ desc: 'Shop fee', amount: 75 }] });
+  assert.equal(filled.extras[0].amount, 75);
+  assert.ok(!missingRequired(filled).some((m) => /hours|price/i.test(m)));
+});
+
 test('applyDraft() drops the empty rows strict tool use forces the model to send', () => {
   const { job: next } = applyDraft(blankJob('2026-11-19'), {
     parts: [{ desc: 'Starter', qty: '1', cost: '612' }, { desc: '', qty: '', cost: '' }],
@@ -885,13 +937,13 @@ test('askText() asks a mechanic only what a mechanic can answer', () => {
 
   assert.equal(
     askText(['billTo']),
-    'QuickTurn: almost got your invoice. Still need: Who to bill. Just text it back.',
+    'QuickTurn: almost got your invoice. Still need: Who to bill. Just text us back. Thanks, we appreciate it!',
     'one missing field reads as a sentence, not a list of one, and keeps its own capitals',
   );
 
   const two = askText(['billTo', 'po']);
   assert.ok(two.includes('1. Who to bill') && two.includes('2. PO number (or reply NO PO)'));
-  assert.ok(two.includes('Just text them back.'));
+  assert.ok(two.includes('Just text us back with these.'));
 
   // A stranded price alongside real gaps drops out of the list but does not silence it.
   assert.equal(askText(['billTo', 'prosePrices']), askText(['billTo']));
@@ -918,15 +970,30 @@ test('smsSegments() counts what a message will really cost', () => {
   assert.equal(smsSegments('b'.repeat(70) + '—').segments, 2,
     'one character past 70 is two texts once it is UCS-2');
 
-  // The generated ask must stay inside one segment, since it is sent on every incomplete job.
-  const job = {
+  // What the generated ask is allowed to cost. One job missing one thing is the common case and
+  // has to stay a single text. A job missing three gets two, which is the price of saying "text
+  // us back" rather than "text it back" and thanking them for it -- about a cent, against a
+  // mechanic who reads the first version and texts their customer instead of us.
+  //
+  // Both must stay GSM-7 whatever the wording does. One stray dash drops the ceiling from 160
+  // characters to 70 and doubles a message nobody changed.
+  const one = askSmsText({
+    billTo: 'Mountain Freight', work: 'Replaced hose', laborHours: 2, date: '2026-12-12',
+    po: '4417', parts: [{ desc: 'upper radiator hose', cost: 0 }], extras: [],
+  });
+  assert.ok(one.length > 0);
+  assert.equal(smsSegments(one).segments, 1,
+    `an ask for one thing must be one text, got ${one.length} chars`);
+  assert.equal(smsSegments(one).unicode, false);
+
+  const many = askSmsText({
     billTo: '', work: 'Replaced hose', laborHours: 2, date: '2026-12-12', noPo: false,
     parts: [{ desc: 'upper radiator hose', cost: 0 }], extras: [],
-  };
-  const text = askSmsText(job);
-  assert.ok(text.length > 0);
-  assert.deepEqual(smsSegments(text).segments, 1, `the ask should be one text, got ${text.length} chars`);
-  assert.equal(smsSegments(text).unicode, false);
+  });
+  assert.ok(many.length > 0);
+  assert.ok(smsSegments(many).segments <= 2,
+    `an ask for three things must not run past two texts, got ${many.length} chars`);
+  assert.equal(smsSegments(many).unicode, false);
 });
 
 test('askText() names the parts it wants a price for', () => {

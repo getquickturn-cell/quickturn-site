@@ -487,10 +487,10 @@ export function askSmsText(job) {
 
   const head = 'QuickTurn: almost got your invoice.';
   if (ask.length === 1) {
-    return `${head} Still need: ${label(ask[0])}. Just text it back.`;
+    return `${head} Still need: ${label(ask[0])}. Just text us back. Thanks, we appreciate it!`;
   }
   const list = ask.map((k, i) => `${i + 1}. ${label(k)}`).join('\n');
-  return `${head} Still need:\n${list}\nJust text them back.`;
+  return `${head} Still need:\n${list}\nJust text us back with these. Thanks, we appreciate it!`;
 }
 
 /**
@@ -601,7 +601,7 @@ export function missingBusiness(profile) {
  */
 export const invoiceSmsText = (profile, invoice) => `Invoice #${invoice.number} for `
   + `${invoice.job.billTo} - ${money(calc(profile, invoice.job).total)}.`
-  + ' Forward this image to your customer.';
+  + ' Forward this image to your customer. Thank you!';
 
 export function csvFor(invoices, profileFor) {
   const head = ['InvoiceNo', 'Customer', 'InvoiceDate', 'DueDate', 'Terms', 'Memo',
@@ -649,6 +649,39 @@ export function csvFor(invoices, profileFor) {
 }
 
 /**
+ * Fill in a missing price on a line that already exists, and change nothing else.
+ *
+ * This is the whole answer to a question we texted. When QuickTurn asks "Cost of the hose
+ * clamps" and the mechanic replies "Bill koby and the hose clamps were 34$ each", the model
+ * hands back a draft whose parts array carries the 34. The job already HAS a clamps line, and
+ * `applyDraft` used to adopt the draft's array only when the job had no parts at all -- so the
+ * array was thrown away whole and the 34 with it. The mechanic answered and the invoice still
+ * said the cost was missing, which is the one outcome that teaches them to stop replying.
+ *
+ * Matched on the description, because a reply can mention several lines and only price one.
+ * The last-resort pairing is deliberately narrow: exactly one line waiting for a price and
+ * exactly one price offered. The text we sent named the part, so a single number coming back
+ * is about that part even when the model rewords it ("clamps" for "hose clamps"). Past one of
+ * each, any pairing is a guess, and a price on the wrong line is worse than no price at all --
+ * a missing price stops the invoice, a wrong one gets sent to a customer.
+ *
+ * A figure the mechanic typed is never touched. That is the same rule as the rest of the merge.
+ */
+function fillCosts(have, offered, key) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const priced = (offered || []).filter((d) => num(d[key]));
+  const waiting = have.filter((p) => !num(p[key]));
+  const lone = waiting.length === 1 && priced.length === 1 ? priced[0] : null;
+
+  return have.map((p) => {
+    if (num(p[key])) return p;
+    const named = priced.find((d) => norm(d.desc) && norm(d.desc) === norm(p.desc));
+    const match = named || lone;
+    return match ? { ...p, [key]: num(match[key]) } : p;
+  });
+}
+
+/**
  * Map one AI draft onto a job, keeping every value the mechanic already typed.
  *
  * The draft wins only where the job is blank. A mechanic who corrected the labor hours and then
@@ -674,20 +707,28 @@ export function applyDraft(job, draft) {
   // field's own doc in the AI schema (draft-invoice/index.ts) for why.
   if (draft && draft.noPo) next.noPo = true;
 
-  if (draft && Array.isArray(draft.parts) && !(next.parts || []).length) {
-    next.parts = draft.parts
-      .filter((p) => String(p.desc || '').trim() || num(p.cost))
-      .map((p) => ({
-        desc: String(p.desc || '').trim(),
-        qty: num(p.qty) || 1,
-        cost: num(p.cost),
-        customerSupplied: !!p.customerSupplied,
-      }));
+  if (draft && Array.isArray(draft.parts)) {
+    if (!(next.parts || []).length) {
+      next.parts = draft.parts
+        .filter((p) => String(p.desc || '').trim() || num(p.cost))
+        .map((p) => ({
+          desc: String(p.desc || '').trim(),
+          qty: num(p.qty) || 1,
+          cost: num(p.cost),
+          customerSupplied: !!p.customerSupplied,
+        }));
+    } else {
+      next.parts = fillCosts(next.parts, draft.parts, 'cost');
+    }
   }
-  if (draft && Array.isArray(draft.extras) && !(next.extras || []).length) {
-    next.extras = draft.extras
-      .filter((x) => String(x.desc || '').trim() || num(x.amount))
-      .map((x) => ({ desc: String(x.desc || '').trim(), amount: num(x.amount) }));
+  if (draft && Array.isArray(draft.extras)) {
+    if (!(next.extras || []).length) {
+      next.extras = draft.extras
+        .filter((x) => String(x.desc || '').trim() || num(x.amount))
+        .map((x) => ({ desc: String(x.desc || '').trim(), amount: num(x.amount) }));
+    } else {
+      next.extras = fillCosts(next.extras, draft.extras, 'amount');
+    }
   }
 
   const questions = (draft && Array.isArray(draft.questions) ? draft.questions : [])

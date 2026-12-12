@@ -144,8 +144,8 @@ export function askText(keys, job) {
 
   const head = 'QuickTurn: almost got your invoice.';
   if (ask.length === 1) {
-    return `${head} Still need: ${label(ask[0])}. Just text it back.`;
+    return `${head} Still need: ${label(ask[0])}. Just text us back. Thanks, we appreciate it!`;
   }
   const list = ask.map((k, i) => `${i + 1}. ${label(k)}`).join('\n');
-  return `${head} Still need:\n${list}\nJust text them back.`;
+  return `${head} Still need:\n${list}\nJust text us back with these. Thanks, we appreciate it!`;
 }
