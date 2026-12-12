@@ -698,6 +698,79 @@ async function askForMissing(body: Record<string, unknown>, supaUrl: string): Pr
   return json({ ok: true, text, asked: askable(missing) });
 }
 
+/**
+ * Transcribe voice memos that are still sitting in the queue, before anyone drafts them.
+ *
+ * Transcription used to happen during drafting and nowhere else, which meant a voice memo
+ * waiting in the queue showed no words at all -- and that is precisely when the words are worth
+ * most. Whoever is working the queue has to decide whose job this is, whether it is a job at
+ * all, and whether it is urgent, and with no transcript the only way to find out was to draft
+ * it: a paid AI call, and an invoice created for something that might be "running late today".
+ *
+ * Separate from drafting rather than folded into it, and driven by the app rather than by the
+ * inbound webhook, for one reason each. Twilio gives its webhook about fifteen seconds and a
+ * long memo can eat that, so transcribing there would risk the acknowledgement the mechanic is
+ * waiting on. And doing it on demand means a memo nobody ever looks at is never paid for.
+ *
+ * Idempotent on purpose: anything that already has a transcript is skipped without a call, so
+ * a queue that refreshes every minute cannot re-bill the same recording.
+ */
+async function transcribeWaiting(body: Record<string, unknown>, supaUrl: string): Promise<Response> {
+  const ids = Array.isArray(body.messageIds)
+    ? body.messageIds.slice(0, 5).map(Number).filter(Boolean)
+    : [];
+  if (!ids.length) return json({ ok: true, transcribed: [] });
+
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const h = { apikey: service, Authorization: `Bearer ${service}` };
+  const r = await fetch(
+    `${supaUrl}/rest/v1/inbound_messages?select=id,media,transcript&id=in.(${ids.join(",")})`,
+    { headers: h },
+  );
+  if (!r.ok) {
+    console.error("Transcribe: could not read the messages", r.status);
+    return json({ error: "Could not read those texts." }, 500);
+  }
+  const rows = await r.json().catch(() => []);
+  const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
+  const tok = secret("TWILIO_AUTH_TOKEN", "Twilio auth token", "Wtilio auth token");
+
+  const done: { id: number; transcript: string }[] = [];
+  for (const row of (Array.isArray(rows) ? rows : [])) {
+    // Already done. The guard that stops a polling queue paying twice for one recording.
+    if (String(row.transcript ?? "").trim()) continue;
+
+    const said: string[] = [];
+    for (const m of (row.media ?? [])) {
+      const type = String(m.content_type ?? "");
+      if (!(type.startsWith("audio/") || type === "video/3gpp" || type === "video/mp4")) continue;
+      // The media link names the Twilio account it belongs to; use that with our auth token.
+      const urlSid = String(m.url ?? "").match(/Accounts\/(AC[0-9a-f]{32})/i)?.[1] ?? "";
+      const useSid = urlSid || sid;
+      const twAuth: Record<string, string> = useSid && tok
+        ? { Authorization: "Basic " + btoa(`${useSid}:${tok}`) }
+        : {};
+      const words = await transcribe(m.url, type, twAuth);
+      if (words) said.push(words);
+    }
+    if (!said.length) continue;
+
+    const text = said.join("\n");
+    const w = await fetch(`${supaUrl}/rest/v1/inbound_messages?id=eq.${Number(row.id)}`, {
+      method: "PATCH",
+      headers: { ...h, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ transcript: text }),
+    }).catch((e) => { console.error("Could not save transcript", String(e)); return null; });
+    // Handed back either way: the words are good even when saving them was not, and the screen
+    // can show them now rather than leaving the memo looking silent until the next attempt.
+    if (!w?.ok) console.error("Could not save transcript", w?.status);
+    done.push({ id: Number(row.id), transcript: text });
+  }
+
+  if (done.length) console.log("Transcribed waiting memos", JSON.stringify(done.map((d) => d.id)));
+  return json({ ok: true, transcribed: done });
+}
+
 /** Send a plain text message. Returns null when it went, or the reason it did not. */
 async function sendText(to: string, text: string): Promise<string | null> {
   const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
@@ -1289,6 +1362,7 @@ Deno.serve(async (req) => {
       if (body?.action === "media") return await fetchMedia(body, supaUrl);
       if (body?.action === "email") return await emailInvoice(body);
       if (body?.action === "ask-missing") return await askForMissing(body, supaUrl);
+      if (body?.action === "transcribe") return await transcribeWaiting(body, supaUrl);
     }
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];

@@ -720,6 +720,46 @@ test('the unreadable-attachment guard still matches what the drafting path write
   }
 });
 
+test('a voice memo waiting in the queue gets its words without being drafted', () => {
+  // Transcription used to happen during drafting and nowhere else, so a memo sitting in the
+  // queue showed nothing at all -- and that is when the words are worth most: whoever works the
+  // queue has to know whose job it is and whether it is urgent. The only way to find out was to
+  // draft it, which is a paid AI call and an invoice raised for what might be "running late".
+  fresh();
+  const voice = [{ url: 'u', content_type: 'audio/mp4' }];
+  store.state.inbox = [
+    { id: 1, received_at: '2026-12-12T19:30:00Z', status: 'new', media: voice, transcript: null },
+    { id: 2, received_at: '2026-12-12T19:10:00Z', status: 'new', media: voice, transcript: null },
+    // Already transcribed. Picking this up again is how a queue that refreshes every minute
+    // would bill the same recording over and over.
+    { id: 3, received_at: '2026-12-12T19:00:00Z', status: 'new', media: voice, transcript: 'already done' },
+    // Dealt with, or deliberately set aside. Neither is worth paying to transcribe.
+    { id: 4, received_at: '2026-12-12T18:00:00Z', status: 'used', media: voice, transcript: null },
+    { id: 5, received_at: '2026-12-12T17:00:00Z', status: 'ignored', media: voice, transcript: null },
+    // A photo is not a recording.
+    { id: 6, received_at: '2026-12-12T16:00:00Z', status: 'new', media: [{ url: 'u', content_type: 'image/jpeg' }], transcript: null },
+    // Plain text, nothing to hear.
+    { id: 7, received_at: '2026-12-12T15:00:00Z', status: 'new', media: [], body: 'hi', transcript: null },
+  ];
+
+  assert.deepEqual(store.memosNeedingWords().map((m) => m.id), [2, 1],
+    'only untranscribed waiting memos, oldest first');
+
+  // Capped, because the queue refreshes every minute and the rest come round on the next pass.
+  // An unbounded burst would fire a paid call per memo the moment anyone opened the screen.
+  store.state.inbox = Array.from({ length: 9 }, (_, i) => ({
+    id: 100 + i, received_at: `2026-12-12T1${i}:00:00Z`, status: 'new', media: voice, transcript: null,
+  }));
+  assert.equal(store.memosNeedingWords().length, 3, 'no more than three at a time');
+
+  // An older MMS recording still counts. video/3gpp is a voice memo as far as a carrier is
+  // concerned, and treating it as a video would leave those silent for good.
+  store.state.inbox = [
+    { id: 8, received_at: '2026-12-12T19:00:00Z', status: 'new', media: [{ url: 'u', content_type: 'video/3gpp' }], transcript: null },
+  ];
+  assert.deepEqual(store.memosNeedingWords().map((m) => m.id), [8]);
+});
+
 test('the generated ask refuses to run while the mechanic has unread texts waiting', async () => {
   // Live on Dec 12: the mechanic answered all three gaps at 12:05, their text sat in the queue
   // unattached to the open job, and at 12:07 QuickTurn asked for the same three things again.

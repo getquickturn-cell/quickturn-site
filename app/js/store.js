@@ -485,9 +485,59 @@ export async function refreshInbox() {
   try {
     state.inbox = (await cloud.loadInbox()) || [];
     await adoptOrphanedTexts();
+    await transcribeWaiting();
     await foldInReply();
   } catch (err) {
     console.error('inbox', err);
+  }
+}
+
+/**
+ * Put the words on a voice memo that is still waiting, before anybody drafts it.
+ *
+ * Transcription used to happen during drafting and nowhere else, so a memo in the queue showed
+ * nothing at all -- and that is the moment the words matter most. Whoever is working the queue
+ * has to know whose job it is, whether it is a job, and whether it is urgent, and without a
+ * transcript the only way to find out was to draft it: a paid AI call and an invoice created
+ * for what might be "running late today".
+ *
+ * Only what is actually on screen: waiting memos, oldest first, a few at a time. The queue
+ * refreshes every minute, so the rest arrive on the next pass rather than all at once. Nothing
+ * here is awaited by the caller in a way that can break the queue -- the cloud call swallows
+ * its own failures and hands back an empty list.
+ */
+/**
+ * Which waiting memos still have no words. Exported so the choice can be tested without a cloud.
+ *
+ * `status === 'new'` is the whole point: a memo already drafted or archived has either been
+ * dealt with or deliberately set aside, and paying to transcribe it would buy nothing.
+ */
+export function memosNeedingWords(limit = 3) {
+  const hasVoice = (m) => (m.media || []).some((x) => {
+    const t = String(x.content_type || '');
+    return t.startsWith('audio/') || t === 'video/3gpp' || t === 'video/mp4';
+  });
+
+  return state.inbox
+    .filter((m) => m.status === 'new'
+      && !String(m.transcript || '').trim()
+      && hasVoice(m))
+    .sort((a, b) => String(a.received_at).localeCompare(String(b.received_at)))
+    .slice(0, limit);
+}
+
+async function transcribeWaiting() {
+  if (!state.configured) return;
+
+  const need = memosNeedingWords();
+  if (!need.length) return;
+
+  const done = await cloud.transcribeWaiting(need.map((m) => m.id));
+  for (const { id, transcript } of done) {
+    const row = state.inbox.find((m) => m.id === id);
+    // Written onto the row the screen is already reading, so the words appear without waiting
+    // for another round trip to the queue.
+    if (row && transcript) row.transcript = transcript;
   }
 }
 

@@ -536,6 +536,24 @@ export async function emailInvoice(payload) {
  * The function refuses anything that reads as a link, whoever typed it: A2P registration does
  * not allow them.
  */
+/**
+ * Transcribe voice memos sitting in the queue, so the words are there before anyone drafts.
+ *
+ * Returns [] on any failure rather than throwing. This runs off the queue refresh, and a queue
+ * that breaks because a transcript could not be fetched would be far worse than one showing a
+ * memo with no words yet -- which is exactly what it showed before this existed.
+ */
+export async function transcribeWaiting(messageIds) {
+  if (!messageIds.length) return [];
+  try {
+    const { ok, data } = await callFunction({ action: 'transcribe', messageIds });
+    return ok && Array.isArray(data.transcribed) ? data.transcribed : [];
+  } catch (err) {
+    console.warn('Could not transcribe waiting memos', err);
+    return [];
+  }
+}
+
 export async function askMechanicForMissing({ to, job, messageIds, text, mechanicId }) {
   const { ok, data } = await callFunction({ action: 'ask-missing', to, job, messageIds, text, mechanicId });
   return ok
