@@ -110,6 +110,19 @@ export const blankProfile = (id) => ({
   // from a number on none of them reaches nobody, and the job is lost.
   textFrom: '', textFrom2: '', textFrom3: '',
   laborRate: 125, driveRate: 90, roadCallFee: 150, partsMarkup: 25, partsTax: 7.25,
+  /**
+   * Whether sales tax is switched on in THIS mechanic's QuickBooks: '' unknown, 'on', 'off'.
+   *
+   * It decides what their invoice email tells them to do with the CSV, and the two answers are
+   * opposites. QuickBooks refuses to import an invoice CSV at all while sales tax is on -- its
+   * own limit, nothing to do with the file -- so telling a tax-on mechanic to "import straight
+   * into QuickBooks" sends them to an error and leaves them thinking QuickTurn is broken.
+   *
+   * Unknown by default, and unknown has to stay the safe wording rather than the optimistic
+   * one: every mechanic already set up has no answer recorded, and guessing "off" for them is
+   * exactly the wrong advice for the ones this matters to.
+   */
+  qbSalesTax: '',
   shopSupplies: 0, terms: 'Due on receipt', nextNumber: 1001, payInstructions: '',
   // Put away rather than removed. Deleting a mechanic would cascade their invoices out of the
   // database, so nothing in the app deletes one.

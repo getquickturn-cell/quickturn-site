@@ -200,6 +200,12 @@ function fresh() {
   store.state.queueFilter = 'all';
   store.state.cloudStatus = '';
   store.state.sendStatus = '';
+  // The message box and the text history. Both survive a screen change by design, so without
+  // clearing them here one test's typing is the next test's starting state.
+  store.state.askText = '';
+  store.state.thread = [];
+  store.state.threadFor = '';
+  store.state.threadStatus = '';
   store.state.settings = { notifyOnNewJob: false, notifyNumbers: [] };
   store.state.settingsLoaded = false;
   store.state.settingsError = '';
@@ -712,6 +718,97 @@ test('the unreadable-attachment guard still matches what the drafting path write
     assert.ok(elsewhere.includes(phrase), `the drafting path no longer writes "${phrase}"`);
     assert.ok(guard.includes(phrase), `the guard no longer looks for "${phrase}"`);
   }
+});
+
+test('the generated ask refuses to run while the mechanic has unread texts waiting', async () => {
+  // Live on Dec 12: the mechanic answered all three gaps at 12:05, their text sat in the queue
+  // unattached to the open job, and at 12:07 QuickTurn asked for the same three things again.
+  // Being asked twice for what you just sent is how a mechanic learns to stop reading these.
+  fresh();
+  const p = store.profile();
+  p.textFrom = '(832) 609-2284';
+  store.state.draftProfileId = p.id;
+  store.state.currentId = p.id;
+  store.state.signedIn = true;
+  store.state.draft = { ...store.state.draft, work: 'Replaced hose', laborHours: 2 };
+  store.state.draftMessageIds = [51];
+  store.state.inbox = [
+    { id: 51, mechanic_id: p.id, from_phone: '+18326092284', received_at: '2026-12-12T18:59:00Z', body: 'memo', media: [], status: 'used' },
+    // The answer, sitting in the queue and not part of this job.
+    { id: 52, mechanic_id: p.id, from_phone: '+18326092284', received_at: '2026-12-12T19:05:04Z', body: 'Bill koby, no po, clamps 53 each', media: [], status: 'new' },
+  ];
+
+  store.state.askText = '';
+  await store.askMechanicForMissing();
+  assert.equal(store.state.sendOk, false, 'the generated ask must not go out over an unread reply');
+  assert.match(store.state.sendStatus, /waiting/, 'and it has to say why, not just refuse');
+
+  // A typed message is somebody saying something deliberate. Second-guessing that would make
+  // the box useless for anything except the gaps, which is half of what it is for. It gets past
+  // the guard -- the network call then fails in this offline suite, which is the proof it tried.
+  store.state.sendStatus = '';
+  store.state.askText = 'Hey Koby, are you around this afternoon?';
+  await store.askMechanicForMissing();
+  assert.doesNotMatch(store.state.sendStatus, /waiting/,
+    'a typed message must not be blocked by unread texts');
+});
+
+test('the text history finds a sent text that was recorded without a mechanic id', async () => {
+  // One real row looks like this: an ask sent from a browser holding an older copy of the app
+  // recorded mechanic_id null. Filtering on the id alone hides it for good, so the history
+  // skipped a question we really did send -- the one thing this panel exists to prevent.
+  const src = await readFile(join(here, 'cloud.js'), 'utf8');
+  const at = src.indexOf('export async function loadOutbound');
+  assert.ok(at > 0, 'loadOutbound should still be there');
+  const body = src.slice(at, src.indexOf('\n}', at));
+
+  assert.ok(/to_phone\.in\./.test(body), 'the history no longer matches on the phone number');
+  assert.ok(/or=\(/.test(body), 'the two matches are no longer an OR, so one of them excludes the other');
+  // The phones have to be real E.164 before they reach a PostgREST `in.()` list, which is
+  // delimited by commas -- an unchecked value could end the list early and widen the query.
+  assert.ok(/\^\\\+1\\d\{10\}\$/.test(body), 'phone numbers reach the query unvalidated');
+});
+
+test('the CSV email stops telling a tax-on mechanic to do something QuickBooks refuses', async () => {
+  // QuickBooks will not import an invoice CSV at all while sales tax is switched on in the
+  // account. Its own limit, by design, and nothing to do with the file we attach. So the old
+  // line -- "import straight into QuickBooks", sent to everybody -- was an instruction that
+  // could not work for exactly the mechanics aimed at it. They try it, get an error, and
+  // conclude QuickTurn is broken.
+  const fn = await readFile(
+    join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8',
+  );
+  const store = await readFile(join(here, 'store.js'), 'utf8');
+
+  const at = fn.indexOf('async function emailInvoice');
+  assert.ok(at > 0, 'emailInvoice should still be there');
+  const body = fn.slice(at, fn.indexOf('\n}', fn.indexOf('const lines', at)));
+
+  // The promise is only safe to make when we know sales tax is off.
+  // The attachment line itself, not the prose above it -- the comment explaining this change
+  // quotes the same phrase, and matching that would check nothing.
+  const promise = '.csv — import straight into QuickBooks';
+  const promiseAt = body.indexOf(promise);
+  assert.ok(promiseAt > 0, 'the tax-off branch should still offer the import');
+  const guarded = body.slice(Math.max(0, promiseAt - 200), promiseAt);
+  assert.ok(/qb === "off"/.test(guarded),
+    'the import promise is no longer behind a check that sales tax is off');
+
+  // Unknown must fall to the cautious wording, never the promise. Every mechanic set up before
+  // this field existed has no answer recorded, and guessing "off" for them is the wrong advice
+  // for the only people it matters to.
+  assert.ok(/\["on", "off"\]\.includes/.test(body),
+    'the flag is no longer validated, so a typo would read as a real answer');
+  assert.ok(body.includes('will not import an invoice CSV'),
+    'the email no longer explains why the import is blocked');
+  assert.ok(/attached PDF/.test(body),
+    'the email no longer says what to do instead of importing');
+
+  // And the flag has to actually arrive, from both senders, or every mechanic reads as unknown.
+  assert.ok(/qbSalesTax: p\.qbSalesTax/.test(store),
+    'the app no longer sends the mechanic\'s QuickBooks setting with the email');
+  assert.ok(/qbSalesTax: String\(profile\.qbSalesTax/.test(fn),
+    'autopilot no longer sends the mechanic\'s QuickBooks setting with the email');
 });
 
 test('a finished draft refetches the texts, so a transcript is never a stale null', async () => {

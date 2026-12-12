@@ -405,10 +405,18 @@ export async function loadInbox() {
  * supabase/schema.sql is run by hand, and a review screen that breaks because the history is
  * missing is far worse than one that shows no history.
  */
-export async function loadOutbound(mechanicId) {
+export async function loadOutbound(mechanicId, phones = []) {
   if (!mechanicId) return [];
+
+  // Matched on the phone as well as the id, because a row can carry no id at all. One already
+  // does: an ask sent from a browser holding an older copy of the app recorded `mechanic_id`
+  // null, and an id-only filter hides such a row for good -- so the history skipped a question
+  // we really did send, which is the one thing this panel exists to prevent.
+  const clean = [...new Set(phones.filter((p) => /^\+1\d{10}$/.test(p)))];
+  const or = [`mechanic_id.eq.${mechanicId}`]
+    .concat(clean.length ? [`to_phone.in.(${clean.join(',')})`] : []);
   const q = 'outbound_messages?select=id,sent_at,to_phone,mechanic_id,body,kind,invoice_id'
-    + `&mechanic_id=eq.${encodeURIComponent(mechanicId)}&order=sent_at.desc&limit=60`;
+    + `&or=(${encodeURIComponent(or.join(','))})&order=sent_at.desc&limit=60`;
   try {
     return await rest(q);
   } catch (err) {

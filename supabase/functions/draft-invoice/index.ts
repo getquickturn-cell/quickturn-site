@@ -495,14 +495,43 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
   const billTo = String(body.billTo ?? "a customer");
   const total = String(body.total ?? "");
   const subject = `Invoice ${number} — ${billTo}${total ? ` — ${total}` : ""}`;
+
+  // What to tell them to do with the CSV, which depends entirely on one setting in THEIR
+  // QuickBooks. QuickBooks refuses to import an invoice CSV at all while sales tax is switched
+  // on -- its own limit, by design, and nothing about the file we send. So the old line, which
+  // told everybody to "import straight into QuickBooks", was an instruction that could not work
+  // for exactly the mechanics it was aimed at. They follow it, hit an error, and conclude
+  // QuickTurn is broken.
+  //
+  // Validated to the three values rather than trusted, and anything unrecognised falls to the
+  // unknown wording. Unknown has to be the cautious answer, not the optimistic one: every
+  // mechanic set up before this existed has no answer recorded, and guessing "off" for them is
+  // the wrong advice for the only people it matters to.
+  const qb = ["on", "off"].includes(String(body.qbSalesTax ?? "")) ? String(body.qbSalesTax) : "";
+  const csvLine = qb === "off"
+    ? `  ${base}.csv — import straight into QuickBooks`
+    : `  ${base}.csv — the invoice as data, for QuickBooks or for whoever does your books`;
+  const advice = qb === "off"
+    ? ""
+    : qb === "on"
+      ? "Your QuickBooks has sales tax switched on, and QuickBooks will not import an invoice "
+        + "CSV while it is. That is a QuickBooks limit, not a problem with this file. Enter the "
+        + "invoice from the attached PDF, or forward this email to whoever does your books."
+      : "One thing worth knowing: QuickBooks will not import an invoice CSV if sales tax is "
+        + "switched on in your account. If that is you, enter the invoice from the attached PDF "
+        + "instead, or forward this email to whoever does your books.";
+
   const lines = [
     `Invoice ${number} for ${billTo}${total ? `, ${total}` : ""}.`,
     "",
     "Attached:",
-    `  ${base}.csv — import straight into QuickBooks`,
+    csvLine,
     attachments.length > 1 ? `  ${base}.pdf — a copy of the invoice` : "",
     "",
     "The invoice image was texted to you separately; that is the one to forward to your customer.",
+    // Leading newline rather than a separate "" entry, because the filter below strips empties
+    // and a blank line would be dropped on its way to the paragraph break it is there to make.
+    advice ? `\n${advice}` : "",
   ].filter(Boolean);
 
   const r = await fetch("https://api.resend.com/emails", {
@@ -1096,6 +1125,7 @@ async function autoSend(
       png,
       number: String(number),
       billTo: String(job.billTo ?? ""),
+      qbSalesTax: String(profile.qbSalesTax ?? ""),
       // `money`, not toFixed: the app sends "$531.53" and this goes into the same email body.
       total: core.money(totals.total) as string,
       invoiceId: id,

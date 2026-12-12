@@ -192,7 +192,21 @@ export default {
           <label>Sales tax <span class="opt">% on parts only</span>
             <input v-model="profile.partsTax" inputmode="decimal" @input="touch">
           </label>
+          <!-- Not about what we charge -- about what their invoice email tells them to do with
+               the CSV. QuickBooks refuses to import an invoice CSV while sales tax is on, so
+               the two answers need opposite instructions. -->
+          <label>Sales tax in their QuickBooks <span class="opt">decides how they file this</span>
+            <select v-model="profile.qbSalesTax" @change="touch">
+              <option value="">Not sure yet</option>
+              <option value="off">Off — the CSV imports</option>
+              <option value="on">On — QuickBooks blocks CSV import</option>
+            </select>
+          </label>
         </div>
+        <p v-if="profile.qbSalesTax === 'on'" class="note">
+          QuickBooks will not import an invoice CSV while sales tax is switched on. Their emails
+          will tell them to enter the invoice from the PDF, or pass it to their bookkeeper.
+        </p>
 
         <p class="note inline sub-head">Invoice</p>
         <div class="grid-2">
@@ -312,7 +326,8 @@ export default {
         <p class="note">
           <template v-if="state.signedIn">
             Invoices are already saved to the cloud, so a file backup is a spare copy rather than
-            the only one. The CSV is the useful export — it imports straight into QuickBooks.
+            the only one. The CSV is the useful export — it imports into QuickBooks, unless that
+            mechanic has sales tax switched on, which makes QuickBooks refuse the import.
           </template>
           <template v-else>
             Not signed in, so a downloaded file is the only copy of this work.

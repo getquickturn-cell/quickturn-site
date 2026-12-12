@@ -1252,7 +1252,9 @@ export async function loadThread() {
   state.threadStatus = 'Loading…';
   let sent = [];
   try {
-    sent = state.signedIn && state.configured ? await cloud.loadOutbound(id) : [];
+    sent = state.signedIn && state.configured
+      ? await cloud.loadOutbound(id, smsPhonesOf(p))
+      : [];
   } catch (err) {
     console.error('thread', err);
     state.threadStatus = 'Could not load what QuickTurn sent. Their texts are still below.';
@@ -1321,6 +1323,30 @@ export async function askMechanicForMissing() {
   const ids = state.draftMessageIds.length
     ? state.draftMessageIds.slice()
     : messagesFor(inv.id).map((m) => m.id);
+
+  // Do not ask a mechanic for something they may have already sent.
+  //
+  // This happened live on Dec 12. A mechanic answered all three gaps at 12:05, their text sat
+  // in the queue unattached to the open job, and at 12:07 QuickTurn asked for the same three
+  // things again. Being asked twice for what you just sent is the fastest way to teach someone
+  // that these texts are not worth reading, and once they stop replying the whole loop is dead.
+  //
+  // Only the generated ask is blocked. A typed message is someone saying something deliberate
+  // to this mechanic, which is the other half of what this box is for, and second-guessing
+  // that would make the box useless for anything but the gaps.
+  if (!state.askText.trim()) {
+    const unread = state.inbox.filter((m) => m.status === 'new'
+      && mechanicIdFor(m) === p.id
+      && !ids.includes(m.id));
+    if (unread.length) {
+      state.sendOk = false;
+      state.sendStatus = `${p.businessName} has ${unread.length} text`
+        + `${unread.length > 1 ? 's' : ''} waiting that ${unread.length > 1 ? 'are' : 'is'} not `
+        + 'part of this job, and the answer may already be in there. Check the queue first, or '
+        + 'type your own message to send anyway.';
+      return;
+    }
+  }
 
   state.busy = 'ask';
   state.sendOk = null;
@@ -1474,6 +1500,10 @@ async function emailCsvAndPdf(p, inv, png, textedTo) {
     number: String(inv.number),
     billTo: inv.job.billTo || 'a customer',
     total: money(calc(p, inv.job).total),
+    // Decides whether the email tells them to import the CSV or to enter it from the PDF.
+    // Blank for anyone set up before this field existed, which the function reads as unknown
+    // and answers cautiously.
+    qbSalesTax: p.qbSalesTax || '',
   });
 
   if (!result.ok) {
