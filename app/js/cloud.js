@@ -494,6 +494,20 @@ export async function emailInvoice(payload) {
 }
 
 /**
+ * Text a mechanic the list of what their job is still missing.
+ *
+ * The job goes to the server rather than the finished message, so the wording lives in exactly
+ * one place -- `required.js`, the same rules the automation asks by. A screen that composed its
+ * own version of this text would drift from the automated one and nobody would notice.
+ */
+export async function askMechanicForMissing({ to, job, messageIds }) {
+  const { ok, data } = await callFunction({ action: 'ask-missing', to, job, messageIds });
+  return ok
+    ? { ok: true, text: data.text || '', asked: data.asked || [] }
+    : { ok: false, error: data.error || 'Could not send the text.' };
+}
+
+/**
  * Text the finished invoice image to the mechanic.
  *
  * The function uploads the PNG to the private `invoices` bucket and sends it as an MMS attachment.

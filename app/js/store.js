@@ -9,7 +9,7 @@ import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
   ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, blankSettings, calc, compareDraft,
-  correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
+  askableMissing, correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
   invoiceSmsText, missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
@@ -1069,6 +1069,70 @@ function recordCorrections(inv, profile) {
     }).catch((err) => console.error('Could not record corrections', err));
   } catch (err) {
     console.error('Could not compare the draft', err);
+  }
+}
+
+/**
+ * Text the mechanic what this invoice is still missing.
+ *
+ * The mirror image of sending: the send button is dead exactly while this one is alive, because
+ * an invoice with a gap in it cannot go to a customer but is the only kind worth asking about.
+ *
+ * It saves first. The invoice has to exist before the reply can be matched back to it, and a
+ * mechanic who answers in thirty seconds should not find the job they answered was never kept.
+ */
+/** Whether the mechanic could answer any of what is missing. What lights the ask button. */
+export const canAskMechanic = () => askableMissing(state.draft).length > 0;
+
+export async function askMechanicForMissing() {
+  const p = draftProfile();
+
+  // Same normalisation and same test as sending -- the function rejects anything that is not
+  // E.164, and the profile holds whatever someone typed.
+  const to = normPhone(p.textFrom || p.phone);
+  if (!/^\+1\d{10}$/.test(to)) {
+    state.sendOk = false;
+    state.sendStatus = p.textFrom || p.phone
+      ? `${p.textFrom || p.phone} is not a 10-digit US mobile number. Fix it in Settings.`
+      : 'Add this mechanic’s cell number in Settings first.';
+    return;
+  }
+
+  const keys = askableMissing(state.draft);
+  if (!keys.length) {
+    const blockers = missing();
+    state.sendOk = false;
+    state.sendStatus = blockers.length
+      // The only thing left is a price our parser stranded in the description. Texting the
+      // mechanic about that asks them to fix our bug; they would send the same words back.
+      ? `What is left needs a person, not the mechanic: ${blockers.join(', ')}.`
+      : 'Nothing is missing, so there is nothing to ask for.';
+    return;
+  }
+
+  const inv = saveInvoice();
+  const ids = state.draftMessageIds.length
+    ? state.draftMessageIds.slice()
+    : messagesFor(inv.id).map((m) => m.id);
+
+  state.busy = 'ask';
+  state.sendOk = null;
+  state.sendStatus = 'Texting the mechanic…';
+  try {
+    const res = await cloud.askMechanicForMissing({ to, job: inv.job, messageIds: ids });
+    if (!res.ok) {
+      state.sendOk = false;
+      state.sendStatus = res.error;
+      return;
+    }
+    state.sendOk = true;
+    state.sendStatus = `Asked the mechanic: ${res.text}`;
+  } catch (err) {
+    console.error('ask', err);
+    state.sendOk = false;
+    state.sendStatus = 'Could not text the mechanic. Try again.';
+  } finally {
+    state.busy = '';
   }
 }
 

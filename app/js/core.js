@@ -419,6 +419,22 @@ export function missingFields(job) {
   return keys;
 }
 
+/**
+ * The missing fields a mechanic could actually answer by text.
+ *
+ * `prosePrices` is deliberately absent, which is the whole reason this is a list and not just
+ * "everything missing". That one fires when the mechanic DID say a price and our parser left it
+ * in the description -- texting them about it asks them to fix our bug, and they would sensibly
+ * send the same words back.
+ *
+ * Mirrors ASK_FOR in supabase/functions/_shared/required.js. The two runtimes cannot share a
+ * module (see that file's header), so core.test.mjs checks they agree instead.
+ */
+const ASKABLE = ['billTo', 'work', 'labor', 'date', 'po', 'partCost'];
+
+/** The keys from `missingFields` that are worth a text, in asking order. */
+export const askableMissing = (job) => missingFields(job).filter((k) => ASKABLE.includes(k));
+
 const REVIEW_LABEL = {
   billTo: 'who to bill',
   work: 'what was done',

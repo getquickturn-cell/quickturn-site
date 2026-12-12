@@ -13,7 +13,8 @@
 //                        before the automation treats the batch as finished
 //
 // Jobs: draft an invoice (default), {action:"send"} to text a finished invoice image to a
-// mechanic, {action:"email"}, {action:"media"}, and two the scheduler calls with the CRON_SECRET
+// mechanic, {action:"email"}, {action:"media"}, {action:"ask-missing"} to text a mechanic what a
+// job still needs, and two the scheduler calls with the CRON_SECRET
 // header -- {action:"waiting-alert"} and {action:"auto-process"}.
 // SUPABASE_URL and SUPABASE_ANON_KEY are provided by Supabase automatically.
 
@@ -571,6 +572,55 @@ const svcHeaders = (): Record<string, string> => {
   return { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" };
 };
 
+/**
+ * Text a mechanic what their job is still missing, because a person pressed the button.
+ *
+ * Same rules and same wording as the automation: the only difference is who decided to send it,
+ * so the two can never ask for different things in different words.
+ *
+ * The job is posted rather than the finished text. Letting the screen compose its own message
+ * would put the wording in two places, and the automated one would drift unnoticed.
+ *
+ * Stamping asked_at on the job's own texts is the part that matters afterwards -- it is what
+ * lets the mechanic's reply be recognised as an answer to this invoice rather than a new job,
+ * and it is the same column sms-inbound reads to stop crying "new job" over a one-word reply.
+ */
+async function askForMissing(body: Record<string, unknown>, supaUrl: string): Promise<Response> {
+  const to = String(body.to ?? "").replace(/[^+\d]/g, "");
+  if (!/^\+1\d{10}$/.test(to)) {
+    return json({ error: "That mechanic's phone number doesn't look right." }, 400);
+  }
+
+  const job = (body.job ?? {}) as Record<string, unknown>;
+  const missing = missingFields(job);
+  const text = askText(missing, job);
+  if (!text) {
+    // Either nothing is missing, or the only thing missing is a price our own parser stranded in
+    // the description. Neither is something to text a mechanic about.
+    return json({ error: "There is nothing here a mechanic could answer by text." }, 400);
+  }
+
+  const err = await sendText(to, text);
+  if (err) return json({ error: err }, 502);
+
+  const ids = Array.isArray(body.messageIds)
+    ? body.messageIds.slice(0, 30).map(Number).filter(Boolean)
+    : [];
+  if (ids.length) {
+    const r = await fetch(`${supaUrl}/rest/v1/inbound_messages?id=in.(${ids.join(",")})`, {
+      method: "PATCH",
+      headers: svcHeaders(),
+      body: JSON.stringify({ asked_at: new Date().toISOString() }),
+    });
+    // Logged, not failed. The text has already gone; telling the caller it did not would get the
+    // mechanic asked twice, which is worse than the reply needing to be joined up by hand.
+    if (!r.ok) console.error("Asked the mechanic but could not stamp asked_at", r.status);
+  }
+
+  console.log("Asked a mechanic for missing fields", JSON.stringify({ to, asked: askable(missing) }));
+  return json({ ok: true, text, asked: askable(missing) });
+}
+
 /** Send a plain text message. Returns null when it went, or the reason it did not. */
 async function sendText(to: string, text: string): Promise<string | null> {
   const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
@@ -1072,6 +1122,7 @@ Deno.serve(async (req) => {
       if (body?.action === "send") return await sendInvoice(body, supaUrl);
       if (body?.action === "media") return await fetchMedia(body, supaUrl);
       if (body?.action === "email") return await emailInvoice(body);
+      if (body?.action === "ask-missing") return await askForMissing(body, supaUrl);
     }
     let notes = String(body?.notes ?? "").slice(0, 20000);
     const images = Array.isArray(body?.images) ? body.images.slice(0, MAX_IMAGES) : [];

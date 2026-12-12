@@ -15,6 +15,7 @@ import {
   compareDraft, correctionSummary,
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
   readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
+  askableMissing,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -796,7 +797,52 @@ test('the Edge Functions and the app agree on what a job is missing', () => {
       `required.js and core.js disagree on ${JSON.stringify(j)}`,
     );
     assert.deepEqual(serverPricesInProse(j), pricesInProse(j));
+
+    // The ask button's enabled state and the text's contents have to come from the same idea of
+    // "a mechanic could answer this". Drift either way is a bug a person sees: a live button
+    // that sends nothing, or a dead one on a job the mechanic could have fixed in a sentence.
+    assert.deepEqual(
+      askableMissing(j), askable(serverMissingFields(j)),
+      `core.js and required.js disagree on what is askable for ${JSON.stringify(j)}`,
+    );
+
+    // And the two have to be consistent about silence: whenever there is nothing askable, the
+    // text must be empty, and whenever there is, it must not be.
+    assert.equal(
+      askText(serverMissingFields(j), j) === '', askableMissing(j).length === 0,
+      `an empty ask text must mean nothing was askable for ${JSON.stringify(j)}`,
+    );
   }
+});
+
+test('the ask button is alive exactly when sending is blocked', () => {
+  // The two buttons sit next to each other and must never both be available: an invoice with a
+  // gap cannot go to a customer, and one without a gap has nothing to ask about. The only case
+  // where both are dead is a price our parser stranded in the description, which is a person's
+  // job either way.
+  const complete = {
+    billTo: 'Koby Repair', work: 'Replaced upper radiator hose', laborHours: 2.5,
+    date: '2026-12-12', noPo: true, parts: [{ desc: 'hose', qty: 1, cost: 50 }], extras: [],
+  };
+  assert.deepEqual(missingFields(complete), [], 'the control job is genuinely complete');
+  assert.deepEqual(askableMissing(complete), [], 'so there is nothing to ask about');
+
+  for (const [label, job] of [
+    ['no bill-to', { ...complete, billTo: '' }],
+    ['no labor and no flat charge', { ...complete, laborHours: 0 }],
+    ['no PO and no no-PO', { ...complete, noPo: false }],
+    ['an unpriced part', { ...complete, parts: [{ desc: 'hose', qty: 1, cost: 0 }] }],
+  ]) {
+    assert.ok(missingFields(job).length > 0, `${label}: sending should be blocked`);
+    assert.ok(askableMissing(job).length > 0, `${label}: the mechanic can answer this`);
+  }
+
+  // The one gap that blocks sending and still must not text the mechanic.
+  const stranded = { ...complete, work: 'Replaced the hose, $30 of coolant' };
+  assert.ok(missingFields(stranded).includes('prosePrices'));
+  assert.deepEqual(askableMissing(stranded), [],
+    'our parser stranded that price, so asking would be asking them to fix our bug');
+  assert.equal(askText(missingFields(stranded), stranded), '');
 });
 
 test('missingRequired() is still exactly the labels the review screen had', () => {

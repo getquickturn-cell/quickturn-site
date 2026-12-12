@@ -49,6 +49,8 @@ export default {
     const totals = computed(() => calc(profile.value, state.draft));
     const missing = computed(() => store.missing());
     const missingDetails = computed(() => store.missingDetails());
+    // Alive exactly when sending is dead, and only for gaps a mechanic can actually answer.
+    const canAsk = computed(() => store.canAskMechanic());
 
     /** Which of the banner's gaps this field is. Lets the form show where, not only what. */
     const needs = (label) => missing.value.includes(label);
@@ -101,6 +103,7 @@ export default {
 
     return {
       state, notes, showTruck, showDrafting, draftingOpen, showHeard, sourceMessages, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
+      canAsk,
       money, num, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
@@ -111,6 +114,7 @@ export default {
       removePhoto: store.removePhoto,
       save: () => { store.saveInvoice(); store.toast('Saved'); },
       textInvoice: () => store.textInvoiceToMechanic(renderInvoicePng),
+      askMechanic: store.askMechanicForMissing,
       downloadCsv: store.downloadCsv,
       // The texted image is drawn on a canvas, not from this preview, so it is worth being able
       // to look at the real one.
@@ -356,6 +360,9 @@ export default {
                   :disabled="missing.length > 0 || missingDetails.length > 0 || state.busy === 'send'"
                   @click="textInvoice">
             {{ state.busy === 'send' ? 'Sending…' : 'Send invoice to mechanic' }}
+          </button>
+          <button class="btn" :disabled="!canAsk || state.busy === 'ask'" @click="askMechanic">
+            {{ state.busy === 'ask' ? 'Texting…' : 'Ask the mechanic what is missing' }}
           </button>
           <button class="btn green" @click="save">Save draft</button>
           <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
