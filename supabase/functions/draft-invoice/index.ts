@@ -977,7 +977,7 @@ async function finishAuto(
   const missing = missingFields(checked);
 
   if (missing.length) {
-    const text = askText(missing);
+    const text = askText(missing, checked);
     if (!text) {
       // Everything missing is something only a person can resolve -- a price our own parser
       // left stranded in the description, say. Asking the mechanic would get the same words.

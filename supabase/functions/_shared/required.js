@@ -72,8 +72,52 @@ const ASK_FOR = {
   labor: 'Hours worked, or a flat price',
   date: 'What day you did it',
   po: 'PO number (or reply NO PO)',
-  partCost: 'What each part cost',
+  partCost: 'Cost of each part',
 };
+
+/**
+ * The parts a mechanic could actually put a price on: described, not priced, not their customer's.
+ *
+ * Named in the text rather than asked for as a group. "Cost of each part" reads fine on a screen
+ * next to the list, but over SMS the mechanic cannot see the list -- they get asked about "each
+ * part" on a job where they mentioned four things and priced two, and have to guess which two
+ * are wanted. Guessing wrong means another round trip.
+ */
+export function partsNeedingCost(job) {
+  return ((job && job.parts) || [])
+    .filter((p) => !p.customerSupplied && String(p.desc || '').trim() && !num(p.cost))
+    .map((p) => String(p.desc).trim());
+}
+
+/**
+ * Strip a part description back to characters that are certainly in GSM-7.
+ *
+ * These descriptions come out of the AI, so they can carry a curly quote or a degree sign that
+ * nothing in our code put there. One such character flips the whole message to UCS-2, cutting a
+ * segment from 160 characters to 70 -- so an unsanitised part name does not just look odd, it
+ * silently triples what the text costs.
+ */
+const gsmSafe = (text) => String(text)
+  .replace(/[^A-Za-z0-9 .,=/()&+:'?!-]/g, ' ')
+  .replace(/[ ]+/g, ' ')
+  .trim();
+
+const andList = (items) => (items.length < 2
+  ? (items[0] || '')
+  : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]);
+
+/**
+ * Name the parts when naming them helps, fall back to the group when it would not.
+ *
+ * Past three parts the list stops being an instruction and becomes a paragraph, and a long
+ * enough list pushes the text into a second segment for no added clarity.
+ */
+function partCostLabel(job) {
+  const names = partsNeedingCost(job).map((d) => gsmSafe(d).slice(0, 28)).filter(Boolean);
+  if (!names.length || names.length > 3) return ASK_FOR.partCost;
+  const label = 'Cost of the ' + andList(names);
+  return label.length > 95 ? ASK_FOR.partCost : label;
+}
 
 /** The subset of `missingFields` worth texting a mechanic about, in asking order. */
 export const askable = (keys) => (keys || []).filter((k) => ASK_FOR[k]);
@@ -87,15 +131,21 @@ export const askable = (keys) => (keys || []).filter((k) => ASK_FOR[k]);
  *
  * Returning '' rather than a vague "something is missing" matters: a text that does not say
  * what to send trains mechanics to ignore the next one.
+ *
+ * Labels keep their own capitals after the colon. Lower-casing them read slightly better for
+ * "Who to bill" and wrecked the two that carry real capitals: "PO number" became "po number",
+ * and a named part became "donaldson heavy duty filter".
  */
-export function askText(keys) {
+export function askText(keys, job) {
   const ask = askable(keys);
   if (!ask.length) return '';
 
+  const label = (key) => (key === 'partCost' ? partCostLabel(job || {}) : ASK_FOR[key]);
+
   const head = 'QuickTurn: almost got your invoice.';
   if (ask.length === 1) {
-    return `${head} Still need: ${ASK_FOR[ask[0]].toLowerCase()}. Just text it back.`;
+    return `${head} Still need: ${label(ask[0])}. Just text it back.`;
   }
-  const list = ask.map((k, i) => `${i + 1}. ${ASK_FOR[k]}`).join('\n');
+  const list = ask.map((k, i) => `${i + 1}. ${label(k)}`).join('\n');
   return `${head} Still need:\n${list}\nJust text them back.`;
 }

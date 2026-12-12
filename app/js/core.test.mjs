@@ -830,8 +830,8 @@ test('askText() asks a mechanic only what a mechanic can answer', () => {
 
   assert.equal(
     askText(['billTo']),
-    'QuickTurn: almost got your invoice. Still need: who to bill. Just text it back.',
-    'one missing field reads as a sentence, not a list of one',
+    'QuickTurn: almost got your invoice. Still need: Who to bill. Just text it back.',
+    'one missing field reads as a sentence, not a list of one, and keeps its own capitals',
   );
 
   const two = askText(['billTo', 'po']);
@@ -840,6 +840,59 @@ test('askText() asks a mechanic only what a mechanic can answer', () => {
 
   // A stranded price alongside real gaps drops out of the list but does not silence it.
   assert.equal(askText(['billTo', 'prosePrices']), askText(['billTo']));
+});
+
+test('askText() names the parts it wants a price for', () => {
+  // "Cost of each part" is fine beside a list on a screen. Over text the mechanic cannot see the
+  // list: on a job where they mentioned four things and priced two, "each part" makes them guess
+  // which two are wanted, and guessing wrong costs another round trip.
+  const base = {
+    billTo: 'Koby Repair', work: 'Replaced hose', laborHours: 2.5, date: '2026-12-12', noPo: true,
+  };
+  const ask = (parts) => askText(serverMissingFields({ ...base, parts }), { ...base, parts });
+
+  assert.match(ask([{ desc: 'upper radiator hose', cost: 0 }]),
+    /Still need: Cost of the upper radiator hose\./);
+
+  assert.match(ask([{ desc: 'upper radiator hose', cost: 0 }, { desc: 'coolant', cost: 0 }]),
+    /Cost of the upper radiator hose and coolant/);
+
+  // The priced one is not asked about again, which is the whole point of naming them.
+  const mixed = ask([
+    { desc: 'upper radiator hose', cost: 0 },
+    { desc: 'coolant', cost: 30 },
+    { desc: 'hose clamps', cost: 0 },
+  ]);
+  assert.match(mixed, /Cost of the upper radiator hose and hose clamps/);
+  assert.ok(!mixed.includes('coolant'), 'a part that already has a price is not asked about');
+
+  // Past three it is a paragraph, not an instruction.
+  assert.match(ask([
+    { desc: 'hose', cost: 0 }, { desc: 'coolant', cost: 0 },
+    { desc: 'clamps', cost: 0 }, { desc: 'thermostat', cost: 0 },
+  ]), /Cost of each part/);
+
+  // The customer brought it; its price is not the mechanic's to give.
+  assert.equal(ask([{ desc: 'hose', cost: 0, customerSupplied: true }]), '');
+});
+
+test('a part name cannot push the ask into UCS-2 or a second segment', () => {
+  // Part descriptions come out of the AI, so they can carry a curly quote or a degree sign that
+  // nothing in our code put there. One of those flips the message from 160 characters a segment
+  // to 70 and bills accordingly, so naming parts has to sanitise them.
+  const job = {
+    billTo: 'Koby Repair', work: 'Replaced hose', laborHours: 2, date: '2026-12-12', noPo: true,
+    parts: [{ desc: 'Donaldson “heavy duty” filter ° — 240µm', cost: 0 }],
+  };
+  const text = askText(serverMissingFields(job), job);
+
+  assert.ok(text.includes('Donaldson'), 'the useful part of the name survives');
+  for (const ch of text) {
+    const c = ch.codePointAt(0);
+    assert.ok(c === 10 || (c >= 32 && c <= 126),
+      `${JSON.stringify(ch)} (U+${c.toString(16)}) would force UCS-2`);
+  }
+  assert.ok(text.length <= 160, `one segment, got ${text.length}`);
 });
 
 test('askText() stays inside GSM-7 so one text does not bill as three', () => {
