@@ -714,6 +714,24 @@ input.code { max-width: 300px; }
    reads as a job whose notes happen to be short. */
 .msg-text.muted { color: var(--muted); font-style: italic; }
 
+/* ---------- Text history ---------- */
+
+/* The conversation with one mechanic, above the box that adds to it. Closed by default: it is
+   reference, not part of the task, and open by default it would push the send buttons off a
+   phone screen. */
+.thread { margin: 0 0 12px; }
+.thread summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 4px 0;
+}
+.thread summary:hover { color: var(--ink); }
+/* Capped and scrolled, because a mechanic three months into the pilot has hundreds of texts and
+   an uncapped list would bury the buttons under the whole relationship. */
+.thread-scroll { max-height: 260px; overflow-y: auto; margin-top: 4px; }
+
 /* ---------- Selection bar ---------- */
 
 /* Rises from the bottom once texts are picked. Fixed rather than sticky so it is in the same

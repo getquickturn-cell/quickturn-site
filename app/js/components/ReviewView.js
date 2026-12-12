@@ -65,6 +65,10 @@ export default {
     // say it from here even on a job with nothing missing.
     const canAsk = computed(() => askMessage.value.trim().length > 0);
 
+    const when = (iso) => new Date(iso).toLocaleString([], {
+      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    });
+
     /** What this will actually cost to send, before anyone presses the button. */
     const askCost = computed(() => {
       const { chars, segments, unicode } = smsSegments(askMessage.value);
@@ -124,7 +128,10 @@ export default {
 
     return {
       state, notes, showTruck, showDrafting, draftingOpen, showHeard, sourceMessages, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
-      canAsk, askMessage, askCost,
+      canAsk, askMessage, askCost, when,
+      // Only on the way open. `toggle` fires both ways, and reloading on close would spend a
+      // round trip to update something nobody is looking at.
+      onThread: (e) => { if (e.target.open) store.loadThread(); },
       money, num, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
@@ -378,6 +385,25 @@ export default {
       <div class="card">
         <!-- Editable on purpose. The generated ask is a starting point, not a rule, and the
              same box doubles as the way to text a mechanic anything else about this job. -->
+        <!-- A native <details>, so the open/closed state needs no variable of its own and the
+             keyboard behaviour is already right. Fetched on open rather than with the screen:
+             most invoices never need it, and this screen is the one the pilot sits on all day. -->
+        <details class="thread" @toggle="onThread">
+          <summary>Texts with this mechanic</summary>
+          <p v-if="state.threadStatus" class="note">{{ state.threadStatus }}</p>
+          <div class="thread-scroll">
+            <div v-for="m in state.thread" :key="m.id" class="msg-row">
+              <span class="msg-when">
+                <strong>{{ m.mine ? 'QuickTurn' : 'Mechanic' }}</strong> · {{ when(m.at) }}
+                <span v-if="m.mine && m.kind !== 'ask'"> · {{ m.kind }}</span>
+              </span>
+              <span class="msg-text" :class="{ muted: !m.body }">
+                {{ m.body || (m.media === 1 ? '1 attachment' : m.media + ' attachments') }}
+              </span>
+            </div>
+          </div>
+        </details>
+
         <p class="note inline sub-head">Message to the mechanic</p>
         <label class="sr-only" for="ask-text">Message to the mechanic</label>
         <textarea id="ask-text" rows="3" v-model="askMessage"

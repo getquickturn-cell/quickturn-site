@@ -167,6 +167,31 @@ Deno.serve(async (req) => {
     // Opt-Out is on; this covers the case where it is not.
     const HELP = "QuickTurn LLC: Text your job notes or send a voice memo and we'll turn it into an invoice and text it back. Msg & data rates may apply. Reply STOP to opt out.";
 
+    // Answer the mechanic AND keep a copy, so the review screen can show the conversation
+    // rather than only the mechanic's half of it. Awaited before the response goes back:
+    // returning is what tells Twilio we are finished, and anything still in flight after that
+    // may simply never run.
+    //
+    // A failure to save is logged and swallowed. The reply is the point; the copy is bookkeeping,
+    // and withholding an acknowledgement because bookkeeping failed would leave a mechanic
+    // standing by a truck wondering whether their job arrived.
+    const said = async (msg: string, kind: "ack" | "welcome") => {
+      try {
+        const r = await fetch(`${supaUrl}/rest/v1/outbound_messages`, {
+          method: "POST",
+          headers: { ...headers, Prefer: "return=minimal" },
+          body: JSON.stringify([{
+            to_phone: from, mechanic_id: mech?.id ?? null, body: msg.slice(0, 1600), kind,
+          }]),
+        });
+        // The usual cause is supabase/schema.sql not having been run since this shipped.
+        if (!r.ok) console.error("Could not record the reply", r.status, (await r.text()).slice(0, 200));
+      } catch (e) {
+        console.error("Could not record the reply", String(e));
+      }
+      return twiml(msg);
+    };
+
     const ins = await fetch(`${supaUrl}/rest/v1/inbound_messages`, {
       method: "POST",
       headers: { ...headers, Prefer: "resolution=ignore-duplicates" },
@@ -177,7 +202,7 @@ Deno.serve(async (req) => {
     // that was never coming. Tell them instead, while they are still holding the phone.
     if (!ins.ok) {
       console.error("Insert failed", ins.status, await ins.text());
-      return twiml("QuickTurn: Something went wrong on our end and we did not get that. Please send it again in a few minutes.");
+      return await said("QuickTurn: Something went wrong on our end and we did not get that. Please send it again in a few minutes.", "ack");
     }
 
     const typed = body.trim();
@@ -223,11 +248,12 @@ Deno.serve(async (req) => {
 
     // HELP first, and before the unknown-number branch: it is answered for everyone, because the
     // welcome we are required to send promises it to everyone.
-    if (isHelp) return twiml(HELP);
+    if (isHelp) return await said(HELP, "ack");
 
-    if (!mech) return twiml(firstText
+    if (!mech) return await said(firstText
       ? WELCOME + " We don't recognize this number yet, so reply with your name and business and we'll get you set up."
-      : "QuickTurn: We don't recognize this number yet. Reply with your name and business and we'll get you set up.");
+      : "QuickTurn: We don't recognize this number yet. Reply with your name and business and we'll get you set up.",
+      firstText ? "welcome" : "ack");
 
     // A mechanic's first text is almost always their first job, not a hello. The carrier-required
     // welcome goes out either way, but on its own it confirms the service exists and says nothing
@@ -235,10 +261,10 @@ Deno.serve(async (req) => {
     // have least reason to trust this, was the one job we never acknowledged. Both together still
     // fit inside the two segments the welcome alone already costs.
     if (firstText) {
-      return twiml(WELCOME + (gotJob ? ` Got ${what}. We'll text your invoice back shortly.` : ""));
+      return await said(WELCOME + (gotJob ? ` Got ${what}. We'll text your invoice back shortly.` : ""), "welcome");
     }
 
-    if (isDone) return twiml("QuickTurn: Got it! We're putting your invoice together and will text it back to you shortly. Reply STOP to opt out.");
+    if (isDone) return await said("QuickTurn: Got it! We're putting your invoice together and will text it back to you shortly. Reply STOP to opt out.", "ack");
 
     // Any text carrying a job gets an answer, not only the ones that say "done".
     //
@@ -251,7 +277,7 @@ Deno.serve(async (req) => {
     // Plain punctuation on purpose: an em dash would push the message out of GSM-7 into UCS-2,
     // halving the characters per segment and splitting it into two billable texts.
     if (newBurst && gotJob) {
-      return twiml(`QuickTurn: Got ${what}. We're putting the invoice together and will text it back shortly. Reply STOP to opt out.`);
+      return await said(`QuickTurn: Got ${what}. We're putting the invoice together and will text it back shortly. Reply STOP to opt out.`, "ack");
     }
 
     return twiml();

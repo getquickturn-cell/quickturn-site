@@ -714,6 +714,82 @@ test('the unreadable-attachment guard still matches what the drafting path write
   }
 });
 
+test('the text history shows one mechanic, both sides, newest first', async () => {
+  // The panel above the message box. Offline here, which is also the state it has to survive:
+  // our own sent texts come from the cloud, theirs are already in the queue, and a signed-out
+  // screen must still show their half rather than an error.
+  fresh();
+  const p = store.profile();
+  store.state.draftProfileId = p.id;
+  store.state.inbox = [
+    { id: 1, mechanic_id: p.id, received_at: '2026-12-12T17:00:00Z', body: 'Replaced the hose', media: [], status: 'used' },
+    // A voice memo carries no body at all. Its transcript is the only thing there is to show,
+    // and showing nothing would make the memo look like it never arrived.
+    { id: 2, mechanic_id: p.id, received_at: '2026-12-12T18:00:00Z', body: '', transcript: 'clamps were thirty four', media: [{ url: 'u', content_type: 'audio/amr' }], status: 'new' },
+    // A photo with no words. Still a message, so it has to appear as one.
+    { id: 3, mechanic_id: p.id, received_at: '2026-12-12T16:00:00Z', body: '', media: [{ url: 'u', content_type: 'image/jpeg' }], status: 'used' },
+    // Another mechanic entirely. Must never appear in this thread.
+    { id: 4, mechanic_id: 'someone-else', received_at: '2026-12-12T19:00:00Z', body: 'Not mine', media: [], status: 'new' },
+  ];
+
+  await store.loadThread();
+
+  assert.deepEqual(store.state.thread.map((m) => m.id), ['in-2', 'in-1', 'in-3'],
+    'only this mechanic, newest first');
+  assert.ok(store.state.thread.every((m) => m.mine === false),
+    'nothing is attributed to QuickTurn when no sent texts were loaded');
+  assert.equal(store.state.thread[0].body, 'clamps were thirty four',
+    'a voice memo shows what it said');
+  assert.equal(store.state.thread[2].body, '', 'a photo has no words');
+  assert.equal(store.state.thread[2].media, 1, 'but it is still shown as an attachment');
+  assert.equal(store.state.threadFor, p.id, 'and the load is remembered so reopening is free');
+});
+
+test('asking a mechanic spends the ask budget, not the give-up budget', async () => {
+  // The bug this locks down was live on Dec 12: one failed draft and one successful ask put a
+  // batch at the two-try cap, so when the mechanic answered the question we had just texted
+  // them, the automation had already stopped listening. An ask is the robot working; a try is
+  // the robot failing. They cannot share a number.
+  //
+  // Source-text checks because this logic is Deno and PostgREST, neither of which this suite
+  // can run. Crude, but it catches the one change that would silently re-merge the budgets.
+  const fn = await readFile(
+    join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8',
+  );
+  const sql = await readFile(join(here, '..', '..', 'supabase', 'schema.sql'), 'utf8');
+
+  assert.ok(
+    /add column if not exists ask_tries integer not null default 0/.test(sql),
+    'the ask counter column is gone from the schema',
+  );
+  assert.ok(
+    /coalesce\(max\(m\.ask_tries\), 0\)\s*<\s*max_asks/.test(sql),
+    'the candidate query no longer caps asks on their own counter',
+  );
+  assert.ok(
+    /max_asks: MAX_AUTO_ASKS/.test(fn),
+    'the drafting function no longer sends the ask cap to the candidate query',
+  );
+
+  const at = fn.indexOf('async function markAuto');
+  assert.ok(at > 0, 'markAuto should still be there');
+  const body = fn.slice(at, at + 1200);
+
+  // The hand-back. The run claims a try up front so a crash mid-draft cannot retry forever;
+  // once the question is sent, the run did not crash, so that try goes back. Written as a set
+  // rather than an increment, which is the only reason giving it back is expressible at all.
+  assert.ok(
+    /auto_tries:\s*asked\s*\?\s*tries\s*:\s*tries \+ 1/.test(body),
+    'a successful ask is spending a give-up try again',
+  );
+  assert.ok(/ask_tries = asks \+ 1/.test(body), 'markAuto no longer counts the ask');
+
+  // And only in the asked branch -- counting an ask on a batch we merely looked at would use up
+  // the mechanic's patience without ever texting them.
+  const askBranch = body.slice(body.indexOf('if (asked)'));
+  assert.ok(askBranch.includes('ask_tries'), 'the ask counter moved out of the asked branch');
+});
+
 test('a reply is matched to the invoice it answers, and only that one', () => {
   // The whole fold-in rests on this: anything the mechanic sends after we asked, on an invoice
   // still unsent, is their answer. Everything here is about not matching the wrong thing.

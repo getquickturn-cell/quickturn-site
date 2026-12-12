@@ -63,6 +63,17 @@ export const state = reactive({
    */
   askText: '',
 
+  /**
+   * The conversation with this mechanic, newest first, both directions merged.
+   *
+   * Loaded only when somebody opens the history, not on every review screen: it is a second
+   * round trip for something most invoices never need, and the review screen is the one the
+   * pilot sits on all day.
+   */
+  thread: [],
+  threadFor: '',
+  threadStatus: '',
+
   photos: [],
   questions: [],
   /**
@@ -1201,6 +1212,63 @@ export const suggestedAskText = () => askSmsText(state.draft);
 /** What the box is showing right now: the typed text if there is one, else the suggestion. */
 export const askMessageText = () => (state.askText || suggestedAskText());
 
+/**
+ * The conversation with the mechanic whose invoice is open, newest first.
+ *
+ * Their texts come from the queue the screen already holds -- `loadInbox` pulls every status, so
+ * nothing extra is needed for that half. Ours has to be fetched, and until Dec 12 2026 was never
+ * recorded at all, so anything older than that shows their side only. Worth knowing before
+ * reading a one-word reply and wondering what it answers.
+ */
+export async function loadThread() {
+  const p = draftProfile();
+  const id = p.id;
+  if (!id) {
+    state.threadStatus = 'No mechanic on this invoice yet.';
+    return;
+  }
+  // Already loaded for this mechanic. Reopening the panel should not re-fetch.
+  if (state.threadFor === id && state.thread.length) return;
+
+  state.threadStatus = 'Loading…';
+  let sent = [];
+  try {
+    sent = state.signedIn && state.configured ? await cloud.loadOutbound(id) : [];
+  } catch (err) {
+    console.error('thread', err);
+    state.threadStatus = 'Could not load what QuickTurn sent. Their texts are still below.';
+  }
+
+  const theirs = state.inbox
+    .filter((m) => m.mechanic_id === id)
+    .map((m) => ({
+      id: `in-${m.id}`,
+      at: m.received_at,
+      mine: false,
+      // A voice memo has no body at all, so the transcript is the only thing there is to show.
+      body: String(m.body || '').trim() || String(m.transcript || '').trim(),
+      kind: (m.media || []).length ? 'media' : 'text',
+      media: (m.media || []).length,
+    }));
+
+  const ours = sent.map((m) => ({
+    id: `out-${m.id}`,
+    at: m.sent_at,
+    mine: true,
+    body: String(m.body || '').trim(),
+    kind: m.kind || 'ask',
+    media: 0,
+  }));
+
+  state.thread = [...theirs, ...ours]
+    .filter((m) => m.body || m.media)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  state.threadFor = id;
+  if (state.threadStatus === 'Loading…') {
+    state.threadStatus = state.thread.length ? '' : 'No texts with this mechanic yet.';
+  }
+}
+
 export async function askMechanicForMissing() {
   const p = draftProfile();
 
@@ -1239,7 +1307,7 @@ export async function askMechanicForMissing() {
   state.sendOk = null;
   state.sendStatus = 'Texting the mechanic…';
   try {
-    const res = await cloud.askMechanicForMissing({ to, job: inv.job, messageIds: ids, text });
+    const res = await cloud.askMechanicForMissing({ to, job: inv.job, messageIds: ids, text, mechanicId: p.id });
     if (!res.ok) {
       state.sendOk = false;
       state.sendStatus = res.error;
@@ -1248,6 +1316,9 @@ export async function askMechanicForMissing() {
     // Back to following the job. A sent message is not a draft any more, and leaving it in the
     // box invites sending it twice.
     state.askText = '';
+    // The history is now a message out of date. Clearing the owner forces a reload next
+    // time the panel opens rather than showing a thread missing the text just sent.
+    state.threadFor = '';
     state.sendOk = true;
     state.sendStatus = `Texted the mechanic: ${res.text}`;
   } catch (err) {
@@ -1314,9 +1385,13 @@ export async function textInvoiceToMechanic(renderPng) {
       png,
       text: invoiceSmsText(p, inv),
       invoiceId: inv.id,
+      mechanicId: p.id,
     });
     if (!result.ok) { state.sendOk = false; state.sendStatus = result.error; return; }
     markSent(inv.id);
+    // The thread gained the delivery text, so make the panel fetch again rather than show a
+    // history that stops short of the invoice going out.
+    state.threadFor = '';
     // Overwritten by emailCsvAndPdf a moment later. Set anyway, so that if the email step
     // throws, the screen still says the invoice itself reached the mechanic.
     state.sendOk = true;

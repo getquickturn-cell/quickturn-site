@@ -394,6 +394,30 @@ export async function loadInbox() {
   }
 }
 
+/**
+ * Every text QuickTurn has sent one mechanic.
+ *
+ * The inbound half of the thread needs no query: `loadInbox` already pulls every status, so the
+ * mechanic's own texts are in the queue the screen is holding. Only our side is missing.
+ *
+ * Returns [] rather than throwing when the table is not there yet, for the same reason
+ * `loadInbox` retries without `auto_note`: pushing to main ships this file immediately while
+ * supabase/schema.sql is run by hand, and a review screen that breaks because the history is
+ * missing is far worse than one that shows no history.
+ */
+export async function loadOutbound(mechanicId) {
+  if (!mechanicId) return [];
+  const q = 'outbound_messages?select=id,sent_at,to_phone,mechanic_id,body,kind,invoice_id'
+    + `&mechanic_id=eq.${encodeURIComponent(mechanicId)}&order=sent_at.desc&limit=60`;
+  try {
+    return await rest(q);
+  } catch (err) {
+    if (!/42P01|404|outbound_messages/.test(String(err))) throw err;
+    console.warn('No outbound_messages table yet -- run supabase/schema.sql. Showing their texts only.');
+    return [];
+  }
+}
+
 const setMessages = (ids, patch) => rest(`inbound_messages?id=in.(${ids.join(',')})`, {
   method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(patch),
 });
@@ -504,8 +528,8 @@ export async function emailInvoice(payload) {
  * The function refuses anything that reads as a link, whoever typed it: A2P registration does
  * not allow them.
  */
-export async function askMechanicForMissing({ to, job, messageIds, text }) {
-  const { ok, data } = await callFunction({ action: 'ask-missing', to, job, messageIds, text });
+export async function askMechanicForMissing({ to, job, messageIds, text, mechanicId }) {
+  const { ok, data } = await callFunction({ action: 'ask-missing', to, job, messageIds, text, mechanicId });
   return ok
     ? { ok: true, text: data.text || '', asked: data.asked || [] }
     : { ok: false, error: data.error || 'Could not send the text.' };
@@ -518,7 +542,7 @@ export async function askMechanicForMissing({ to, job, messageIds, text }) {
  * A2P registration forbids links, which is why the image goes as an attachment and the CSV goes
  * by email instead.
  */
-export async function sendInvoiceImage({ to, png, text, invoiceId }) {
-  const { ok, data } = await callFunction({ action: 'send', to, png, text, invoiceId });
+export async function sendInvoiceImage({ to, png, text, invoiceId, mechanicId }) {
+  const { ok, data } = await callFunction({ action: 'send', to, png, text, invoiceId, mechanicId });
   return ok ? { ok: true } : { ok: false, error: data.error || 'Could not send the text.' };
 }
