@@ -496,12 +496,16 @@ export async function emailInvoice(payload) {
 /**
  * Text a mechanic the list of what their job is still missing.
  *
- * The job goes to the server rather than the finished message, so the wording lives in exactly
- * one place -- `required.js`, the same rules the automation asks by. A screen that composed its
- * own version of this text would drift from the automated one and nobody would notice.
+ * Both the job and the text go over. The text is what gets sent -- the box on the review screen
+ * is editable, and an admin can replace the generated ask entirely or type something unrelated.
+ * The job still goes so the function can generate the message when no text is supplied, which
+ * keeps the automation and the button asking in the same words by default.
+ *
+ * The function refuses anything that reads as a link, whoever typed it: A2P registration does
+ * not allow them.
  */
-export async function askMechanicForMissing({ to, job, messageIds }) {
-  const { ok, data } = await callFunction({ action: 'ask-missing', to, job, messageIds });
+export async function askMechanicForMissing({ to, job, messageIds, text }) {
+  const { ok, data } = await callFunction({ action: 'ask-missing', to, job, messageIds, text });
   return ok
     ? { ok: true, text: data.text || '', asked: data.asked || [] }
     : { ok: false, error: data.error || 'Could not send the text.' };

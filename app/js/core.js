@@ -432,6 +432,94 @@ export function missingFields(job) {
  */
 const ASKABLE = ['billTo', 'work', 'labor', 'date', 'po', 'partCost'];
 
+const ASK_FOR = {
+  billTo: 'Who to bill',
+  work: 'What you did',
+  labor: 'Hours worked, or a flat price',
+  date: 'What day you did it',
+  po: 'PO number (or reply NO PO)',
+  partCost: 'Cost of each part',
+};
+
+/** Parts a mechanic could price: described, not priced, not their customer's. */
+export function partsNeedingCost(job) {
+  return ((job && job.parts) || [])
+    .filter((p) => !p.customerSupplied && String(p.desc || '').trim() && !num(p.cost))
+    .map((p) => String(p.desc).trim());
+}
+
+/**
+ * Strip a part description back to characters certainly inside GSM-7.
+ *
+ * Part names come out of the AI, so they can carry a curly quote or a degree sign nothing in our
+ * code put there. One of those flips the message to UCS-2, cutting a segment from 160 characters
+ * to 70 -- so an unsanitised name does not look odd, it triples what the text costs.
+ */
+const gsmSafe = (text) => String(text)
+  .replace(/[^A-Za-z0-9 .,=/()&+:'?!-]/g, ' ')
+  .replace(/[ ]+/g, ' ')
+  .trim();
+
+const andList = (items) => (items.length < 2
+  ? (items[0] || '')
+  : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]);
+
+function partCostLabel(job) {
+  const names = partsNeedingCost(job).map((d) => gsmSafe(d).slice(0, 28)).filter(Boolean);
+  if (!names.length || names.length > 3) return ASK_FOR.partCost;
+  const label = 'Cost of the ' + andList(names);
+  return label.length > 95 ? ASK_FOR.partCost : label;
+}
+
+/**
+ * The text a mechanic gets asked, or '' when there is nothing they could usefully answer.
+ *
+ * The app's copy of `askText` in supabase/functions/_shared/required.js, and the reason a copy
+ * exists here is the editable box on the review screen: it has to show the admin what will be
+ * sent the instant the screen opens, which a round trip to the function cannot do. core.test.mjs
+ * asserts the two produce byte-identical strings over the whole drift matrix.
+ */
+export function askSmsText(job) {
+  const ask = askableMissing(job || {});
+  if (!ask.length) return '';
+
+  const label = (key) => (key === 'partCost' ? partCostLabel(job || {}) : ASK_FOR[key]);
+
+  const head = 'QuickTurn: almost got your invoice.';
+  if (ask.length === 1) {
+    return `${head} Still need: ${label(ask[0])}. Just text it back.`;
+  }
+  const list = ask.map((k, i) => `${i + 1}. ${label(k)}`).join('\n');
+  return `${head} Still need:\n${list}\nJust text them back.`;
+}
+
+/**
+ * What a message will really cost to send, so the box can say so before anyone presses the button.
+ *
+ * A carrier sends GSM-7 at 160 characters a segment, and anything outside it forces UCS-2 at 70.
+ * Only printable ASCII and newline are counted as safe here. That is slightly pessimistic -- a
+ * few accented characters are in GSM-7 too -- and pessimistic is the right direction: telling
+ * someone a text costs two when it costs one annoys them, the reverse surprises them on a bill.
+ *
+ * Multipart messages lose characters to the header that joins them, which is why the long case
+ * divides by 153 and 67 rather than 160 and 70.
+ */
+export function smsSegments(text) {
+  const chars = [...String(text || '')];
+  const unicode = chars.some((ch) => {
+    const c = ch.codePointAt(0);
+    return !(c === 10 || (c >= 32 && c <= 126));
+  });
+  const one = unicode ? 70 : 160;
+  const many = unicode ? 67 : 153;
+  if (!chars.length) return { chars: 0, segments: 0, unicode };
+  return {
+    chars: chars.length,
+    segments: chars.length <= one ? 1 : Math.ceil(chars.length / many),
+    unicode,
+  };
+}
+
 /** The keys from `missingFields` that are worth a text, in asking order. */
 export const askableMissing = (job) => missingFields(job).filter((k) => ASKABLE.includes(k));
 

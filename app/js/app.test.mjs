@@ -686,6 +686,34 @@ test('touchSettings() does nothing while signed out', async () => {
   assert.equal(store.state.cloudStatus, '', 'no cloud call was attempted, so no failure either');
 });
 
+test('the message box follows the job until it is typed in', () => {
+  // The admin can reword the ask or send something else entirely, so an edit has to stick. But
+  // an untouched box has to keep tracking the job, or it shows a question about a field that has
+  // since been filled in.
+  fresh();
+  store.state.draft.billTo = '';
+  store.state.draft.work = 'Replaced the upper radiator hose';
+  store.state.draft.laborHours = 2;
+  store.state.draft.noPo = true;
+
+  const suggested = store.askMessageText();
+  assert.match(suggested, /Who to bill/, 'an untouched box shows the generated ask');
+
+  // Filling the gap changes an untouched box.
+  store.state.draft.billTo = 'Mountain Freight';
+  assert.equal(store.askMessageText(), '', 'nothing missing, nothing suggested');
+
+  // A typed message holds still even as the job changes underneath it.
+  store.state.askText = 'Hey, can you confirm the unit number on this one?';
+  store.state.draft.billTo = '';
+  assert.equal(store.askMessageText(), 'Hey, can you confirm the unit number on this one?',
+    'the typed message survives a change to the job');
+
+  // Clearing it hands the box back to the suggestion rather than leaving a blank.
+  store.state.askText = '';
+  assert.match(store.askMessageText(), /Who to bill/);
+});
+
 test('turning autopilot on carries the ask toggle with it, one way only', () => {
   // The screen has to agree with the robot. finishAuto() texts the mechanic whenever a required
   // field is missing and never consults autoAskMissing, so autopilot asks whether or not that

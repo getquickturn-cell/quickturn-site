@@ -9,7 +9,7 @@ import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
   ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, blankSettings, calc, compareDraft,
-  askableMissing, correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
+  askableMissing, askSmsText, correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
   invoiceSmsText, missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
 
@@ -53,6 +53,15 @@ export const state = reactive({
   inbox: [],
   selectedMessages: [],
   draftMessageIds: [],
+
+  /**
+   * What the review screen's message box holds, when somebody has typed in it.
+   *
+   * Empty means "show the generated ask", so the box follows the job until the moment it is
+   * edited and then holds still. Kept in the store rather than the component so switching
+   * screens mid-sentence does not throw the sentence away.
+   */
+  askText: '',
 
   photos: [],
   questions: [],
@@ -611,6 +620,7 @@ export function startNew() {
   state.aiDraft = null;
   state.draftMessageIds = [];
   state.selectedMessages = [];
+  state.askText = '';
   state.sendStatus = '';
   state.sendOk = null;
   state.view = 'review';
@@ -1081,8 +1091,14 @@ function recordCorrections(inv, profile) {
  * It saves first. The invoice has to exist before the reply can be matched back to it, and a
  * mechanic who answers in thirty seconds should not find the job they answered was never kept.
  */
-/** Whether the mechanic could answer any of what is missing. What lights the ask button. */
+/** Whether the mechanic could answer any of what is missing, ignoring anything typed. */
 export const canAskMechanic = () => askableMissing(state.draft).length > 0;
+
+/** What the message box shows until somebody edits it. */
+export const suggestedAskText = () => askSmsText(state.draft);
+
+/** What the box is showing right now: the typed text if there is one, else the suggestion. */
+export const askMessageText = () => (state.askText || suggestedAskText());
 
 export async function askMechanicForMissing() {
   const p = draftProfile();
@@ -1098,15 +1114,18 @@ export async function askMechanicForMissing() {
     return;
   }
 
-  const keys = askableMissing(state.draft);
-  if (!keys.length) {
+  // Whatever is in the box, which is the generated ask until somebody edits it. The button is
+  // no longer tied to a field being missing: an admin with something to say to a mechanic can
+  // say it from here rather than reaching for their own phone.
+  const text = askMessageText().trim();
+  if (!text) {
     const blockers = missing();
     state.sendOk = false;
     state.sendStatus = blockers.length
       // The only thing left is a price our parser stranded in the description. Texting the
       // mechanic about that asks them to fix our bug; they would send the same words back.
       ? `What is left needs a person, not the mechanic: ${blockers.join(', ')}.`
-      : 'Nothing is missing, so there is nothing to ask for.';
+      : 'Type a message first.';
     return;
   }
 
@@ -1119,14 +1138,17 @@ export async function askMechanicForMissing() {
   state.sendOk = null;
   state.sendStatus = 'Texting the mechanic…';
   try {
-    const res = await cloud.askMechanicForMissing({ to, job: inv.job, messageIds: ids });
+    const res = await cloud.askMechanicForMissing({ to, job: inv.job, messageIds: ids, text });
     if (!res.ok) {
       state.sendOk = false;
       state.sendStatus = res.error;
       return;
     }
+    // Back to following the job. A sent message is not a draft any more, and leaving it in the
+    // box invites sending it twice.
+    state.askText = '';
     state.sendOk = true;
-    state.sendStatus = `Asked the mechanic: ${res.text}`;
+    state.sendStatus = `Texted the mechanic: ${res.text}`;
   } catch (err) {
     console.error('ask', err);
     state.sendOk = false;

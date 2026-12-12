@@ -573,6 +573,15 @@ const svcHeaders = (): Record<string, string> => {
 };
 
 /**
+ * Anything a carrier would read as a link.
+ *
+ * Covers a bare domain as well as http:// and www., because "see acme.com/inv" is the shape
+ * somebody actually types.
+ */
+const LOOKS_LIKE_A_LINK =
+  /https?:\/\/|www\.|\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|io|co|us|biz|info|app|dev|link|me)\b/i;
+
+/**
  * Text a mechanic what their job is still missing, because a person pressed the button.
  *
  * Same rules and same wording as the automation: the only difference is who decided to send it,
@@ -593,11 +602,26 @@ async function askForMissing(body: Record<string, unknown>, supaUrl: string): Pr
 
   const job = (body.job ?? {}) as Record<string, unknown>;
   const missing = missingFields(job);
-  const text = askText(missing, job);
+
+  // A typed message wins over the generated one. The review screen prefills its box with the
+  // generated text, so in the ordinary case these are the same string; the override is what lets
+  // an admin reword an awkward ask, or send a mechanic something else entirely through the
+  // QuickTurn number without leaving the job they are looking at.
+  const typed = String(body.text ?? "").trim();
+  const text = (typed || askText(missing, job)).slice(0, 600);
   if (!text) {
     // Either nothing is missing, or the only thing missing is a price our own parser stranded in
     // the description. Neither is something to text a mechanic about.
     return json({ error: "There is nothing here a mechanic could answer by text." }, 400);
+  }
+
+  // A2P registration says no links, and a typed message is the one place one could get in.
+  // Checked here rather than on the screen: the screen is not the only possible caller, and a
+  // rejected registration costs far more than a rejected button press.
+  if (LOOKS_LIKE_A_LINK.test(text)) {
+    return json({
+      error: "QuickTurn's texting registration does not allow links. Say it in plain words instead.",
+    }, 400);
   }
 
   const err = await sendText(to, text);

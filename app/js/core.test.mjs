@@ -15,7 +15,7 @@ import {
   compareDraft, correctionSummary,
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
   readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
-  askableMissing,
+  askableMissing, askSmsText, smsSegments,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -812,10 +812,19 @@ test('the Edge Functions and the app agree on what a job is missing', () => {
       askText(serverMissingFields(j), j) === '', askableMissing(j).length === 0,
       `an empty ask text must mean nothing was askable for ${JSON.stringify(j)}`,
     );
+
+    // The review screen prefills its editable box from core.js so it can show the admin what
+    // will be sent the moment the screen opens. The function sends required.js's version. If the
+    // two ever differ, the box is lying about what the button does -- so they must be identical
+    // character for character, not merely equivalent.
+    assert.equal(
+      askSmsText(j), askText(serverMissingFields(j), j),
+      `the box and the text actually sent differ for ${JSON.stringify(j)}`,
+    );
   }
 });
 
-test('the ask button is alive exactly when sending is blocked', () => {
+test('askableMissing() covers every gap a mechanic can answer, and no others', () => {
   // The two buttons sit next to each other and must never both be available: an invoice with a
   // gap cannot go to a customer, and one without a gap has nothing to ask about. The only case
   // where both are dead is a price our parser stranded in the description, which is a person's
@@ -886,6 +895,38 @@ test('askText() asks a mechanic only what a mechanic can answer', () => {
 
   // A stranded price alongside real gaps drops out of the list but does not silence it.
   assert.equal(askText(['billTo', 'prosePrices']), askText(['billTo']));
+});
+
+test('smsSegments() counts what a message will really cost', () => {
+  // The box on the review screen says "2 texts" before anyone presses send, so this has to be
+  // right about the thing that surprises people: one unusual character re-prices the whole
+  // message, because it drops the segment from 160 characters to 70.
+  assert.deepEqual(smsSegments(''), { chars: 0, segments: 0, unicode: false });
+
+  const a160 = 'a'.repeat(160);
+  assert.deepEqual(smsSegments(a160), { chars: 160, segments: 1, unicode: false });
+  assert.deepEqual(smsSegments(a160 + 'a'), { chars: 161, segments: 2, unicode: false });
+
+  // One em-dash in an otherwise short message, and it is still one text -- but the ceiling
+  // dropped from 160 to 70 underneath it.
+  const dashed = 'Still need the PO — text it back';
+  assert.equal(smsSegments(dashed).unicode, true);
+  assert.equal(smsSegments(dashed).segments, 1);
+
+  const seventy = 'b'.repeat(69) + '—';
+  assert.deepEqual(smsSegments(seventy), { chars: 70, segments: 1, unicode: true });
+  assert.equal(smsSegments('b'.repeat(70) + '—').segments, 2,
+    'one character past 70 is two texts once it is UCS-2');
+
+  // The generated ask must stay inside one segment, since it is sent on every incomplete job.
+  const job = {
+    billTo: '', work: 'Replaced hose', laborHours: 2, date: '2026-12-12', noPo: false,
+    parts: [{ desc: 'upper radiator hose', cost: 0 }], extras: [],
+  };
+  const text = askSmsText(job);
+  assert.ok(text.length > 0);
+  assert.deepEqual(smsSegments(text).segments, 1, `the ask should be one text, got ${text.length} chars`);
+  assert.equal(smsSegments(text).unicode, false);
 });
 
 test('askText() names the parts it wants a price for', () => {

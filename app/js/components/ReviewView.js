@@ -13,7 +13,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { calc, money, num, pricesInProse } from '../core.js';
+import { calc, money, num, pricesInProse, smsSegments } from '../core.js';
 import { renderInvoicePng } from '../render-invoice.js';
 import InvoicePaper from './InvoicePaper.js';
 import SourceMessages from './SourceMessages.js';
@@ -49,8 +49,29 @@ export default {
     const totals = computed(() => calc(profile.value, state.draft));
     const missing = computed(() => store.missing());
     const missingDetails = computed(() => store.missingDetails());
-    // Alive exactly when sending is dead, and only for gaps a mechanic can actually answer.
-    const canAsk = computed(() => store.canAskMechanic());
+    /**
+     * The message box. Follows the job until somebody types in it, then holds still.
+     *
+     * Writable computed rather than a plain ref so there is no moment where the box is empty
+     * while a suggestion exists: the getter falls back to the generated ask, and clearing the
+     * box puts the suggestion back rather than leaving a blank.
+     */
+    const askMessage = computed({
+      get: () => store.askMessageText(),
+      set: (value) => { store.state.askText = value; },
+    });
+
+    // The button follows the box, not the job: an admin with something to say to a mechanic can
+    // say it from here even on a job with nothing missing.
+    const canAsk = computed(() => askMessage.value.trim().length > 0);
+
+    /** What this will actually cost to send, before anyone presses the button. */
+    const askCost = computed(() => {
+      const { chars, segments, unicode } = smsSegments(askMessage.value);
+      if (!chars) return 'Nothing to send yet.';
+      return `${chars} characters, ${segments === 1 ? '1 text' : `${segments} texts`}`
+        + (unicode ? ' — a special character in here halves what fits in one.' : '');
+    });
 
     /** Which of the banner's gaps this field is. Lets the form show where, not only what. */
     const needs = (label) => missing.value.includes(label);
@@ -103,7 +124,7 @@ export default {
 
     return {
       state, notes, showTruck, showDrafting, draftingOpen, showHeard, sourceMessages, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
-      canAsk,
+      canAsk, askMessage, askCost,
       money, num, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
@@ -355,6 +376,14 @@ export default {
            invoice a few inches above, and printing the same numbers twice invites them to
            disagree. Not sticky either — it is the end of the page, so it can just be there. -->
       <div class="card">
+        <!-- Editable on purpose. The generated ask is a starting point, not a rule, and the
+             same box doubles as the way to text a mechanic anything else about this job. -->
+        <p class="note inline sub-head">Message to the mechanic</p>
+        <label class="sr-only" for="ask-text">Message to the mechanic</label>
+        <textarea id="ask-text" rows="3" v-model="askMessage"
+                  placeholder="Type a message to text this mechanic"></textarea>
+        <p class="note">{{ askCost }}</p>
+
         <div class="actions">
           <button class="btn primary big"
                   :disabled="missing.length > 0 || missingDetails.length > 0 || state.busy === 'send'"
@@ -362,7 +391,7 @@ export default {
             {{ state.busy === 'send' ? 'Sending…' : 'Send invoice to mechanic' }}
           </button>
           <button class="btn" :disabled="!canAsk || state.busy === 'ask'" @click="askMechanic">
-            {{ state.busy === 'ask' ? 'Texting…' : 'Ask the mechanic what is missing' }}
+            {{ state.busy === 'ask' ? 'Texting…' : 'Text the mechanic' }}
           </button>
           <button class="btn green" @click="save">Save draft</button>
           <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
