@@ -85,35 +85,6 @@ revoke all on function public.next_invoice_number(text, text, integer) from publ
 grant execute on function public.next_invoice_number(text, text, integer) to authenticated;
 
 
--- What the AI drafted, against what a human signed off on.
---
--- The team hand-checks every invoice during the pilot, so each correction they make is a labelled
--- data point about where the AI is wrong. Recorded at send time, because that is when a human has
--- actually approved the invoice -- an earlier snapshot would be measuring a half-finished edit.
---
--- invoice_id is "on delete set null" rather than cascade: deleting an invoice should not destroy
--- the measurement, which is the one thing about it that cannot be recreated.
-create table if not exists public.draft_reviews (
-  id          bigint generated always as identity primary key,
-  invoice_id  text references public.invoices(id) on delete set null,
-  mechanic_id text references public.mechanics(id) on delete set null,
-  created_at  timestamptz not null default now(),
-  source      text,                                  -- texts | typed | mixed
-  heard       jsonb not null default '[]'::jsonb,     -- what was read from the texts and memos
-  ai_draft    jsonb not null default '{}'::jsonb,     -- the invoice as the AI produced it
-  final       jsonb not null default '{}'::jsonb,     -- the invoice as it was sent
-  fields      jsonb not null default '[]'::jsonb,     -- [{field, label, ai, human, changed, trivial}]
-  changed     integer not null default 0,             -- real corrections, trivial edits excluded
-  total_fields integer not null default 0,            -- the denominator, unrecoverable later
-  updated_by  uuid default auth.uid()
-);
-create index if not exists draft_reviews_invoice_idx on public.draft_reviews (invoice_id);
-create index if not exists draft_reviews_when_idx on public.draft_reviews (created_at desc);
-
-alter table public.draft_reviews enable row level security;
-drop policy if exists "team all draft reviews" on public.draft_reviews;
-create policy "team all draft reviews" on public.draft_reviews for all to authenticated using (true) with check (true);
-
 -- Settings that belong to the team, not to one mechanic -- today, just whether a new job texts
 -- the team and which numbers it texts. One row (id = 'app') rather than one per user: it is a
 -- single switch for everyone, not a preference anyone has their own copy of.
@@ -148,6 +119,38 @@ create table if not exists public.invoices (
   updated_by  uuid default auth.uid()
 );
 create index if not exists invoices_mechanic_idx on public.invoices (mechanic_id, number desc);
+
+-- Below `invoices` on purpose: the foreign keys here resolve at create time, so this block
+-- cannot run before the table it points at exists. It used to sit above it, which worked on
+-- the live database (where `invoices` was already there) and failed on an empty one.
+-- What the AI drafted, against what a human signed off on.
+--
+-- The team hand-checks every invoice during the pilot, so each correction they make is a labelled
+-- data point about where the AI is wrong. Recorded at send time, because that is when a human has
+-- actually approved the invoice -- an earlier snapshot would be measuring a half-finished edit.
+--
+-- invoice_id is "on delete set null" rather than cascade: deleting an invoice should not destroy
+-- the measurement, which is the one thing about it that cannot be recreated.
+create table if not exists public.draft_reviews (
+  id          bigint generated always as identity primary key,
+  invoice_id  text references public.invoices(id) on delete set null,
+  mechanic_id text references public.mechanics(id) on delete set null,
+  created_at  timestamptz not null default now(),
+  source      text,                                  -- texts | typed | mixed
+  heard       jsonb not null default '[]'::jsonb,     -- what was read from the texts and memos
+  ai_draft    jsonb not null default '{}'::jsonb,     -- the invoice as the AI produced it
+  final       jsonb not null default '{}'::jsonb,     -- the invoice as it was sent
+  fields      jsonb not null default '[]'::jsonb,     -- [{field, label, ai, human, changed, trivial}]
+  changed     integer not null default 0,             -- real corrections, trivial edits excluded
+  total_fields integer not null default 0,            -- the denominator, unrecoverable later
+  updated_by  uuid default auth.uid()
+);
+create index if not exists draft_reviews_invoice_idx on public.draft_reviews (invoice_id);
+create index if not exists draft_reviews_when_idx on public.draft_reviews (created_at desc);
+
+alter table public.draft_reviews enable row level security;
+drop policy if exists "team all draft reviews" on public.draft_reviews;
+create policy "team all draft reviews" on public.draft_reviews for all to authenticated using (true) with check (true);
 
 -- Texts that mechanics send to the QuickTurn number (written by the sms-inbound function).
 create table if not exists public.inbound_messages (
