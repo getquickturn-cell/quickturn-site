@@ -474,8 +474,109 @@ export async function refreshInbox() {
   try {
     state.inbox = (await cloud.loadInbox()) || [];
     await adoptOrphanedTexts();
+    await foldInReply();
   } catch (err) {
     console.error('inbox', err);
+  }
+}
+
+/**
+ * The first unsent invoice with an answer waiting on it, or null.
+ *
+ * "An answer" is any text from that mechanic that arrived after we asked. Deliberately not
+ * cleverer than that: the alternative is guessing whether a text is an answer or a new job, and
+ * guessing wrong in the quiet direction leaves a mechanic who did reply being asked again.
+ * Guessing wrong the other way costs a field that was already empty being filled from the wrong
+ * job, which shows on a screen a person is checking anyway.
+ */
+export function replyWaiting() {
+  for (const inv of state.invoices) {
+    if (inv.status === 'Sent') continue;
+
+    const own = messagesFor(inv.id);
+    // The newest ask on this invoice. ISO strings sort correctly, which is why this can be a
+    // plain sort rather than a date comparison.
+    const asked = own.map((m) => m.asked_at).filter(Boolean).sort().pop();
+    if (!asked) continue;
+
+    const mechanicId = own.find((m) => m.mechanic_id)?.mechanic_id;
+    if (!mechanicId) continue;
+
+    const askedMs = Date.parse(asked);
+    const reply = state.inbox.find((m) => m.status === 'new'
+      && m.mechanic_id === mechanicId
+      && Date.parse(m.received_at) > askedMs);
+    if (reply) return { inv, reply };
+  }
+  return null;
+}
+
+/**
+ * Fold a mechanic's answer into the invoice it answers.
+ *
+ * Asking stamped asked_at on the texts behind an invoice. Anything that mechanic sends afterwards,
+ * while the invoice is still unsent, is attached to it and run back through the drafting model --
+ * and what comes out fills only the fields still empty. `applyDraft` has always worked that way,
+ * and that is what makes doing this without a confirmation safe: it cannot overwrite a correction
+ * somebody typed, only fill a blank.
+ *
+ * One per refresh, and the reply is attached before the model is called. The refresh runs on a
+ * timer, so a failure that left the reply sitting on the waiting board would be paid for again
+ * every minute. Attached, it is under the invoice where a person can read it even if the model
+ * never works at all.
+ */
+async function foldInReply() {
+  // `state.busy` is the re-entry guard: the poll and a human can both land here, and two drafts
+  // of the same job at once would bill twice to no purpose.
+  if (!state.signedIn || !state.configured || state.busy) return;
+
+  const found = replyWaiting();
+  if (!found) return;
+  const { inv, reply } = found;
+
+  state.busy = 'draft';
+  try {
+    // Claim it locally and in the cloud before spending anything on it.
+    for (const m of state.inbox) {
+      if (m.id === reply.id) { m.status = 'used'; m.invoice_id = inv.id; }
+    }
+    await guard('invoice', () => cloud.useMessages([reply.id], inv.id));
+
+    const res = await cloud.draft({ messageIds: messagesFor(inv.id).map((m) => m.id) });
+    if (!res.ok) {
+      state.sendOk = false;
+      state.sendStatus = 'A reply came in, but QuickTurn could not read it. '
+        + 'It is attached to this invoice.';
+      return;
+    }
+
+    // The open draft is a copy of the stored job, not the same object (see openInvoice), so
+    // which one to fill depends on whether somebody is looking at this invoice right now.
+    const open = state.editingId === inv.id;
+    const target = open ? state.draft : inv.job;
+    const before = missingRequired(target);
+    const merged = mergeDraft(target, res.draft).job;
+    const filled = before.filter((b) => !missingRequired(merged).includes(b));
+
+    if (open) {
+      Object.assign(state.draft, merged);
+      saveInvoice();
+    } else {
+      inv.job = merged;
+      const p = state.profiles.find((x) => x.id === inv.profileId);
+      if (p) inv.total = calc(p, merged).total;
+      persist();
+      await guard('invoice', () => cloud.saveInvoice(inv, null));
+    }
+
+    state.sendOk = true;
+    state.sendStatus = filled.length
+      ? `The mechanic answered. Filled in ${filled.join(', ')}.`
+      : 'The mechanic replied, but it did not answer what was missing. Their text is attached.';
+  } catch (err) {
+    console.error('fold-in', err);
+  } finally {
+    state.busy = '';
   }
 }
 

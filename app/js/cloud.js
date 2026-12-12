@@ -386,9 +386,9 @@ const INBOX_COLS = 'id,received_at,from_phone,mechanic_id,body,media,status,invo
 export async function loadInbox() {
   const tail = '&order=received_at.desc&limit=400';
   try {
-    return await rest(`inbound_messages?select=${INBOX_COLS},auto_note${tail}`);
+    return await rest(`inbound_messages?select=${INBOX_COLS},auto_note,asked_at${tail}`);
   } catch (err) {
-    if (!/42703|auto_note/.test(String(err))) throw err;
+    if (!/42703|auto_note|asked_at/.test(String(err))) throw err;
     console.warn('No auto_note column yet -- run supabase/schema.sql. Loading the queue without it.');
     return await rest(`inbound_messages?select=${INBOX_COLS}${tail}`);
   }

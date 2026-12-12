@@ -686,6 +686,96 @@ test('touchSettings() does nothing while signed out', async () => {
   assert.equal(store.state.cloudStatus, '', 'no cloud call was attempted, so no failure either');
 });
 
+test('the unreadable-attachment guard still matches what the drafting path writes', async () => {
+  // draft-invoice refuses to text a mechanic when something attached could not be read, because
+  // the missing field may well be inside it. It recognises that case by matching the notes the
+  // reading step wrote. Those notes also go into the AI prompt, so they are the kind of wording
+  // that gets improved -- and an improvement would switch this guard off silently, which is
+  // exactly the failure nobody would notice.
+  const src = await readFile(
+    join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8',
+  );
+
+  const at = src.indexOf('const UNREADABLE_ATTACHMENT');
+  assert.ok(at > 0, 'the guard should still be there');
+  const guard = src.slice(at, at + 400);
+  // Everything except the guard. Searching the whole file would find each phrase inside the
+  // guard itself and pass whatever the drafting path says, which is no check at all.
+  const elsewhere = src.slice(0, at) + src.slice(at + 400);
+
+  for (const phrase of [
+    "couldn't be transcribed",
+    "can't be read automatically",
+    "can't read that format",
+    'too large to read',
+  ]) {
+    assert.ok(elsewhere.includes(phrase), `the drafting path no longer writes "${phrase}"`);
+    assert.ok(guard.includes(phrase), `the guard no longer looks for "${phrase}"`);
+  }
+});
+
+test('a reply is matched to the invoice it answers, and only that one', () => {
+  // The whole fold-in rests on this: anything the mechanic sends after we asked, on an invoice
+  // still unsent, is their answer. Everything here is about not matching the wrong thing.
+  fresh();
+  const ASKED = '2026-12-12T18:00:00.000Z';
+  const AFTER = '2026-12-12T18:04:00.000Z';
+  const BEFORE = '2026-12-12T17:50:00.000Z';
+
+  const setup = ({ status = 'Draft', asked = ASKED, replyAt = AFTER, replyMech = 'm1' } = {}) => {
+    store.state.invoices = [{
+      id: 'inv-1', profileId: 'p1', number: 1001, status, total: 100,
+      job: { billTo: '', work: 'Replaced hose', laborHours: 2, noPo: true },
+    }];
+    store.state.inbox = [
+      { id: 1, status: 'used', invoice_id: 'inv-1', mechanic_id: 'm1',
+        received_at: BEFORE, asked_at: asked },
+      { id: 2, status: 'new', invoice_id: null, mechanic_id: replyMech, received_at: replyAt },
+    ];
+  };
+
+  setup();
+  const hit = store.replyWaiting();
+  assert.ok(hit, 'a text after the ask is the answer');
+  assert.equal(hit.inv.id, 'inv-1');
+  assert.equal(hit.reply.id, 2);
+
+  setup({ asked: null });
+  assert.equal(store.replyWaiting(), null, 'nobody asked, so nothing is an answer');
+
+  setup({ replyAt: BEFORE });
+  assert.equal(store.replyWaiting(), null, 'a text that predates the ask cannot answer it');
+
+  setup({ status: 'Sent' });
+  assert.equal(store.replyWaiting(), null, 'a sent invoice is finished with');
+
+  setup({ replyMech: 'm2' });
+  assert.equal(store.replyWaiting(), null, 'another mechanic is not answering this job');
+});
+
+test('the fold-in stays put while the store is offline or busy', async () => {
+  // It runs on the inbox poll, so the guards matter more than usual: two drafts of the same job
+  // at once bills twice, and an offline store must not try at all.
+  fresh();
+  store.state.invoices = [{
+    id: 'inv-1', profileId: 'p1', number: 1001, status: 'Draft', total: 0,
+    job: { billTo: '', work: 'Replaced hose', laborHours: 2, noPo: true },
+  }];
+  store.state.inbox = [
+    { id: 1, status: 'used', invoice_id: 'inv-1', mechanic_id: 'm1',
+      received_at: '2026-12-12T17:50:00.000Z', asked_at: '2026-12-12T18:00:00.000Z' },
+    { id: 2, status: 'new', invoice_id: null, mechanic_id: 'm1',
+      received_at: '2026-12-12T18:04:00.000Z' },
+  ];
+
+  // `configured` is false under the stub, so the reply must be left exactly where it is.
+  await store.refreshInbox();
+  const reply = store.state.inbox.find((m) => m.id === 2);
+  assert.equal(reply.status, 'new', 'an offline store does not claim the reply');
+  assert.equal(reply.invoice_id, null);
+  assert.equal(store.state.cloudStatus, '', 'and nothing claims to have reached the cloud');
+});
+
 test('the message box follows the job until it is typed in', () => {
   // The admin can reword the ask or send something else entirely, so an edit has to stick. But
   // an untouched box has to keep tracking the job, or it shows a question about a field that has

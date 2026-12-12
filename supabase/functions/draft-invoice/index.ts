@@ -731,12 +731,20 @@ async function pickAutoBatch(supaUrl: string): Promise<AutoRun | null> {
   if (!first?.mechanic_id) return null;
 
   const mechanicId = String(first.mechanic_id);
-  const q = `select=id,from_phone&status=eq.new&mechanic_id=eq.${encodeURIComponent(mechanicId)}`
-    + `&order=received_at.asc&limit=30`;
+  // Newest thirty, then put back in arrival order.
+  //
+  // This used to ask for the oldest thirty, which is the wrong end. A mechanic with more than
+  // thirty texts waiting -- easily reached once a few "not a job" texts are left sitting in the
+  // queue -- would have the newest ones dropped, and the newest ones are the job they are
+  // describing right now. The reversal matters too: the prompt reads in arrival order, and the
+  // reply goes to whoever texted last.
+  const q = `select=id,from_phone,received_at&status=eq.new&mechanic_id=eq.${encodeURIComponent(mechanicId)}`
+    + `&order=received_at.desc&limit=30`;
   const m = await fetch(`${supaUrl}/rest/v1/inbound_messages?${q}`, { headers: h });
   if (!m.ok) { console.error("Auto: could not read the batch", m.status); return null; }
-  const msgs = await m.json().catch(() => []);
-  if (!Array.isArray(msgs) || !msgs.length) return null;
+  const newestFirst = await m.json().catch(() => []);
+  if (!Array.isArray(newestFirst) || !newestFirst.length) return null;
+  const msgs = newestFirst.slice().reverse();
 
   // Reply to the number that texted, not to the number on the profile: a mechanic texting from
   // a helper's phone should get the answer on the phone in their hand.
@@ -1033,6 +1041,16 @@ async function autoSend(
  * exactly the fields the schema makes the model return. That keeps the whole auto-ask path free
  * of any dependency on `core.js`, so it works regardless of how the renderer's import resolves.
  */
+/**
+ * The notes the drafting path leaves behind when an attachment defeated it.
+ *
+ * Matched as text rather than tracked as a flag because these notes are written into the same
+ * prompt the AI reads, so the wording is already load-bearing and already in one place. Each
+ * phrase is the literal one pushed in the message-reading step above.
+ */
+const UNREADABLE_ATTACHMENT =
+  /couldn't be transcribed|can't be read automatically|can't read that format|too large to read/;
+
 async function finishAuto(
   run: AutoRun,
   draft: Record<string, unknown>,
@@ -1049,6 +1067,19 @@ async function finishAuto(
   // friction this toggle is supposed to remove.
   const checked = { ...draft, date: String(draft.date ?? "").trim() || sentOn };
   const missing = missingFields(checked);
+
+  // Something came in that we could not read -- a voice memo that would not transcribe, a HEIC
+  // receipt, a photo too big. The missing field may well be sitting inside it, and texting the
+  // mechanic to ask for something they already sent is the fastest way to teach them that these
+  // messages are noise. A person can open the attachment; we cannot.
+  if (missing.length && UNREADABLE_ATTACHMENT.test(notes)) {
+    console.log("Autopilot would not ask over an unreadable attachment", JSON.stringify({
+      mechanicId: run.mechanicId, missing,
+    }));
+    await markAuto(supaUrl, run.ids, run.tries,
+      "Something attached could not be read, so the gaps may already be answered; needs a person");
+    return json({ ok: true, did: "left for a person", missing, why: "unreadable attachment" });
+  }
 
   if (missing.length) {
     const text = askText(missing, checked);
