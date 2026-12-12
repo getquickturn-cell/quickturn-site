@@ -686,6 +686,25 @@ test('touchSettings() does nothing while signed out', async () => {
   assert.equal(store.state.cloudStatus, '', 'no cloud call was attempted, so no failure either');
 });
 
+test('turning autopilot on carries the ask toggle with it, one way only', () => {
+  // The screen has to agree with the robot. finishAuto() texts the mechanic whenever a required
+  // field is missing and never consults autoAskMissing, so autopilot asks whether or not that
+  // toggle is on -- and a team reading an "off" switch would be wrong about what was happening.
+  fresh();
+  assert.ok(!store.state.settings.autoAskMissing, 'starts off');
+
+  store.state.settings.autoPilot = true;   // what v-model does before @change fires
+  store.touchAutoPilot();
+  assert.equal(store.state.settings.autoAskMissing, true, 'asking came on with autopilot');
+
+  // Only one direction: somebody who wants the asking without the sending should not have to
+  // switch it on again after turning autopilot back off.
+  store.state.settings.autoPilot = false;
+  store.touchAutoPilot();
+  assert.equal(store.state.settings.autoAskMissing, true, 'asking stayed on');
+  assert.equal(store.state.settings.autoPilot, false, 'and autopilot is genuinely off');
+});
+
 test('the inbox splits into waiting, archived, and the texts behind each invoice', () => {
   // Every text lands in exactly one of the three and none is a dead end. The queue used to
   // fetch status=new alone, so "not a job" removed a text from the app for good.

@@ -87,6 +87,7 @@ export default {
       state, profile, smsMatches, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
       mechanics, pickMechanic, addValue: ADD, settingsReady,
       touchSettings: store.touchSettings,
+      touchAutoPilot: store.touchAutoPilot,
       addNotifyNumber: store.addNotifyNumber,
       removeNotifyNumber: store.removeNotifyNumber,
       restoreProfile: store.restoreProfile,
@@ -259,10 +260,6 @@ export default {
 
       <div class="card">
         <h2>Let QuickTurn work on its own</h2>
-        <p class="note">
-          Off during the pilot, on purpose: the team hand-checks every invoice, and these two
-          hand parts of that to the robot. Turn them on when you have decided to.
-        </p>
 
         <p v-if="state.settingsError" class="note warn">{{ state.settingsError }}</p>
         <p v-else-if="!state.signedIn" class="note warn">
@@ -279,24 +276,21 @@ export default {
           </span>
         </label>
         <p class="toggle-note">
-          When a job arrives without a PO or without who to bill, it texts the mechanic back the
-          short list of what to send. Their reply joins the same job, so nobody retypes anything.
-          It asks twice at most, then leaves the job alone for a person.
+          Texts the mechanic the short list of what a job is missing. Their reply joins the
+          same job. Asks twice, then leaves it for a person.
         </p>
 
         <label class="toggle-row">
-          <span>Full autopilot</span>
+          <span>Do everything automatically</span>
           <span class="toggle">
             <input type="checkbox" v-model="state.settings.autoPilot"
-                   :disabled="!settingsReady" @change="touchSettings">
+                   :disabled="!settingsReady" @change="touchAutoPilot">
             <span class="toggle-track"><span class="toggle-thumb"></span></span>
           </span>
         </label>
         <p class="toggle-note">
-          Everything above, and then it drafts the invoice, checks it against what the mechanic
-          actually said, and texts it to them without anybody reading it first. Asking is
-          included, so the toggle above does not need to be on as well.
-          <strong>Nobody on the team sees these before the mechanic does.</strong>
+          Drafts the invoice, checks it, and texts it to the mechanic. Switches asking on too.
+          <strong>Nobody sees these before the mechanic does.</strong>
         </p>
       </div>
 

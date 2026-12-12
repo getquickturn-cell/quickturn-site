@@ -512,6 +512,21 @@ export function touchSettings() {
   );
 }
 
+/**
+ * Autopilot's switch carries the ask switch with it.
+ *
+ * Not cosmetic. finishAuto() texts the mechanic whenever a required field is missing and never
+ * looks at the ask setting, so autopilot has always asked -- leaving the ask toggle off while
+ * autopilot ran showed the team a screen that disagreed with what the robot was doing.
+ *
+ * Only one direction. Turning autopilot back off leaves asking on, because somebody who wants
+ * the asking without the sending should not have to switch it on again.
+ */
+export function touchAutoPilot() {
+  if (state.settings.autoPilot) state.settings.autoAskMissing = true;
+  touchSettings();
+}
+
 export function addNotifyNumber() {
   state.settings.notifyNumbers.push('');
   // No save: an empty row is a place to type, not a setting. Saved by the first keystroke.
