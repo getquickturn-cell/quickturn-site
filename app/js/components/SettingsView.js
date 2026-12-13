@@ -11,7 +11,7 @@
 
 import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { smsPhonesOf } from '../core.js';
+import { phoneClashes as findPhoneClashes, smsPhonesOf } from '../core.js';
 
 export default {
   setup() {
@@ -43,6 +43,9 @@ export default {
      * recognise this number", and the reason is invisible unless it is spelled out here.
      */
     const smsMatches = computed(() => smsPhonesOf(profile.value));
+
+    // Every other profile, archived included: archiving does not release the number.
+    const phoneClashes = computed(() => findPhoneClashes(profile.value, state.profiles));
 
     const invoiceCount = computed(() =>
       state.invoices.filter((i) => i.profileId === state.currentId).length);
@@ -84,7 +87,7 @@ export default {
     }
 
     return {
-      state, profile, smsMatches, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
+      state, profile, smsMatches, phoneClashes, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
       mechanics, pickMechanic, addValue: ADD, settingsReady,
       touchSettings: store.touchSettings,
       touchAutoPilot: store.touchAutoPilot,
@@ -154,6 +157,16 @@ export default {
             <input v-model="profile.textFrom3" inputmode="tel" @input="touch">
           </label>
         </div>
+
+        <!-- Two profiles on one number is not untidiness, it decides money: the inbound match
+             takes whichever row the database hands back first, so the same job can bill at one
+             rate today and another tomorrow. It has already happened once, and nothing said so. -->
+        <p v-for="clash in phoneClashes" :key="clash.id" class="note warn">
+          {{ clash.numbers.join(', ') }} is also on
+          <strong>{{ clash.businessName }}</strong>{{ clash.archived ? ' (archived)' : '' }}.
+          A text from that number could bill as either mechanic, at either of their rates.
+          Clear the number on whichever profile is not in use — archiving alone does not free it.
+        </p>
 
         <p class="note" :class="smsMatches.length ? 'ok' : 'warn'">
           <template v-if="smsMatches.length">

@@ -327,7 +327,7 @@ create table if not exists public.outbound_messages (
   to_phone    text not null,
   mechanic_id text references public.mechanics(id) on delete set null,
   body        text,
-  -- ask | invoice | ack | welcome. What the text was for, so the thread can show the shape of
+  -- ask | invoice | ack | welcome | weekly. What the text was for, so the thread can show
   -- a conversation without anyone reading every word.
   kind        text not null default 'ask',
   invoice_id  text references public.invoices(id) on delete set null,

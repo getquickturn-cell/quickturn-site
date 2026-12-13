@@ -98,6 +98,39 @@ select cron.schedule(
 
 
 -- ---------------------------------------------------------------------------
+-- The Friday text
+-- ---------------------------------------------------------------------------
+--
+-- What a mechanic invoiced this week, texted once on Friday afternoon. The only message
+-- QuickTurn sends that is not asking them for something.
+--
+-- 23:00 UTC on Friday is 4pm Mountain in December: late enough to count the day's work, early
+-- enough that they are still holding the phone. Note this is fixed UTC, so it drifts to 5pm
+-- local when daylight saving starts in March -- worth moving to '0 22 * * 5' then.
+--
+-- Anybody who invoiced nothing gets nothing. A cheerful "0 jobs, $0.00" on a bad week is worse
+-- than silence, and a text that does not apply is how the ones that do start getting ignored.
+-- The function also refuses to send twice in three days, so a retry or a hand-run is safe.
+select cron.schedule(
+  'quickturn-weekly-recap',
+  '0 23 * * 5',
+  $$
+  select net.http_post(
+    url := 'https://updrhpwrbjtmqjoniwum.supabase.co/functions/v1/draft-invoice',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-quickturn-cron', 'PASTE_YOUR_CRON_SECRET_HERE'
+    ),
+    body := jsonb_build_object('action', 'weekly-recap'),
+    -- One text per mechanic, sent one after another. Five mechanics is quick; the headroom is
+    -- for a pilot that grows, since a timeout here would log a working job as failed.
+    timeout_milliseconds := 120000
+  );
+  $$
+);
+
+
+-- ---------------------------------------------------------------------------
 -- Checking on it
 -- ---------------------------------------------------------------------------
 

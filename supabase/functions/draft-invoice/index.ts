@@ -771,6 +771,91 @@ async function transcribeWaiting(body: Record<string, unknown>, supaUrl: string)
   return json({ ok: true, transcribed: done });
 }
 
+/**
+ * The Friday text: what a mechanic invoiced this week.
+ *
+ * A mechanic finishing a week has no idea what they billed unless they go and add it up, and
+ * nothing else in their day tells them. This is the one message QuickTurn sends that is not
+ * asking them for something.
+ *
+ * Silent for anyone who invoiced nothing. A cheerful "0 jobs, $0.00" on a bad week is worse
+ * than saying nothing at all, and a mechanic who gets a text that does not apply to them
+ * starts ignoring the ones that do.
+ *
+ * The week is measured on invoices marked Sent, by `updated_at`, because there is no sent_at
+ * column yet. That is an approximation in one direction only: an older invoice edited this
+ * week would be counted. Rare, and it overstates a good week rather than inventing one out of
+ * nothing -- but it is why this says "invoiced" rather than quoting a figure as takings.
+ */
+async function weeklyRecap(supaUrl: string): Promise<Response> {
+  const h = svcHeaders();
+  const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+
+  const [mr, ir, or_] = await Promise.all([
+    fetch(`${supaUrl}/rest/v1/mechanics?select=id,data,sms_phone`, { headers: h }),
+    fetch(
+      `${supaUrl}/rest/v1/invoices?select=mechanic_id,total&status=eq.Sent`
+        + `&updated_at=gte.${encodeURIComponent(since)}`,
+      { headers: h },
+    ),
+    // Already sent this week? pg_cron retries and a hand-run both happen, and nothing is worse
+    // for this particular message than arriving twice.
+    fetch(
+      `${supaUrl}/rest/v1/outbound_messages?select=mechanic_id&kind=eq.weekly`
+        + `&sent_at=gte.${encodeURIComponent(new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString())}`,
+      { headers: h },
+    ),
+  ]);
+  if (!mr.ok || !ir.ok) {
+    console.error("Weekly recap: could not read the week", mr.status, ir.status);
+    return json({ error: "Could not read this week." }, 500);
+  }
+
+  const mechanics = await mr.json().catch(() => []);
+  const invoices = await ir.json().catch(() => []);
+  const already = new Set(
+    (or_.ok ? await or_.json().catch(() => []) : [])
+      .map((r: Record<string, unknown>) => String(r.mechanic_id ?? "")),
+  );
+
+  const week = new Map<string, { jobs: number; total: number }>();
+  for (const inv of (Array.isArray(invoices) ? invoices : [])) {
+    const id = String(inv.mechanic_id ?? "");
+    if (!id) continue;
+    const at = week.get(id) ?? { jobs: 0, total: 0 };
+    at.jobs += 1;
+    at.total += Number(inv.total ?? 0) || 0;
+    week.set(id, at);
+  }
+
+  // Hand-rolled rather than Intl, which can hand back a non-breaking space or a different
+  // minus depending on locale -- either one drops this text out of GSM-7 and doubles its cost.
+  const usd = (n: number) => "$" + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+  const sent: string[] = [];
+  for (const m of (Array.isArray(mechanics) ? mechanics : [])) {
+    const id = String(m.id ?? "");
+    const got = week.get(id);
+    if (!got || !got.jobs) continue;             // Nothing invoiced: stay quiet.
+    if (already.has(id)) continue;               // Already had it this week.
+    if (m.data?.archived) continue;
+
+    const to = String(m.sms_phone ?? "");
+    if (!/^\+1\d{10}$/.test(to)) continue;
+
+    const text = `QuickTurn: this week you invoiced ${got.jobs} `
+      + `${got.jobs === 1 ? "job" : "jobs"} for ${usd(got.total)}. Nice work!`;
+
+    const err = await sendText(to, text);
+    if (err) { console.error("Weekly recap could not text", id, err); continue; }
+    await recordOutbound(supaUrl, { to, body: text, kind: "weekly", mechanicId: id });
+    sent.push(id);
+  }
+
+  console.log("Weekly recap", JSON.stringify({ sent: sent.length, mechanics: sent }));
+  return json({ ok: true, sent });
+}
+
 /** Send a plain text message. Returns null when it went, or the reason it did not. */
 async function sendText(to: string, text: string): Promise<string | null> {
   const sid = secret("TWILIO_ACCOUNT_SID", "Twilio account SID");
@@ -803,7 +888,7 @@ async function sendText(to: string, text: string): Promise<string | null> {
 async function recordOutbound(supaUrl: string, row: {
   to: string;
   body: string;
-  kind: "ask" | "invoice" | "ack" | "welcome";
+  kind: "ask" | "invoice" | "ack" | "welcome" | "weekly";
   mechanicId?: string | null;
   invoiceId?: string | null;
   twilioSid?: string | null;
@@ -1319,6 +1404,8 @@ Deno.serve(async (req) => {
 
     if (fromCron) {
       body = await req.json().catch(() => ({}));
+
+      if (body?.action === "weekly-recap") return await weeklyRecap(supaUrl);
 
       // Anything that is not the new action stays the waiting alert, including a call with no
       // body at all -- that is what the schedule already installed by cron.sql sends.

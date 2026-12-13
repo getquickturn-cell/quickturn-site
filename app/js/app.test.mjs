@@ -720,6 +720,52 @@ test('the unreadable-attachment guard still matches what the drafting path write
   }
 });
 
+test('the Friday text stays quiet on a week with no invoices', async () => {
+  // The one message QuickTurn sends that is not asking for something, so the rules about when
+  // it does NOT go are the whole feature. A cheerful "0 jobs, $0.00" on a bad week is worse
+  // than silence, and a text that does not apply is how the ones that do get ignored.
+  const fn = await readFile(
+    join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8',
+  );
+  const at = fn.indexOf('async function weeklyRecap');
+  assert.ok(at > 0, 'weeklyRecap should still be there');
+  const body = fn.slice(at, fn.indexOf('\n}\n', at));
+
+  assert.ok(/if \(!got \|\| !got\.jobs\) continue;/.test(body),
+    'a mechanic who invoiced nothing would now be texted anyway');
+  assert.ok(/if \(already\.has\(id\)\) continue;/.test(body),
+    'nothing stops a retry or a hand-run texting the same mechanic twice');
+  assert.ok(/if \(m\.data\?\.archived\) continue;/.test(body),
+    'an archived mechanic would be texted');
+  assert.ok(/\^\\\+1\\d\{10\}\$/.test(body), 'the number is no longer checked before texting');
+  // Intl can hand back a non-breaking space or a typographic minus depending on locale, and
+  // either one drops the message out of GSM-7 and doubles what it costs.
+  assert.ok(!/Intl\./.test(body), 'money formatting must not go through Intl here');
+
+  // And the wording itself has to survive a carrier.
+  const usd = (n) => '$' + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  for (const [jobs, total] of [[1, 531.53], [7, 4230], [42, 128450.75]]) {
+    const text = `QuickTurn: this week you invoiced ${jobs} ${jobs === 1 ? 'job' : 'jobs'} `
+      + `for ${usd(total)}. Nice work!`;
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      assert.ok(c === 10 || (c >= 32 && c <= 126), `${JSON.stringify(ch)} would force UCS-2`);
+    }
+    assert.ok(text.length <= 160, `one segment, got ${text.length}`);
+    assert.ok(!/https?:\/\/|www\./.test(text), 'no links, per the A2P registration');
+  }
+  assert.ok(usd(4230).includes('$4,230.00'), 'thousands are grouped so the number reads at a glance');
+});
+
+test('the Friday text is scheduled, and only once a week', async () => {
+  const sql = await readFile(join(here, '..', '..', 'supabase', 'cron.sql'), 'utf8');
+  assert.ok(/quickturn-weekly-recap/.test(sql), 'the Friday job is not in cron.sql');
+  const at = sql.indexOf("'quickturn-weekly-recap'");
+  const job = sql.slice(at, at + 700);
+  assert.ok(/'0 \d+ \* \* 5'/.test(job), 'the schedule is no longer weekly on a Friday');
+  assert.ok(/'action', 'weekly-recap'/.test(job), 'the job calls the wrong action');
+});
+
 test('a voice memo waiting in the queue gets its words without being drafted', () => {
   // Transcription used to happen during drafting and nowhere else, so a memo sitting in the
   // queue showed nothing at all -- and that is when the words are worth most: whoever works the

@@ -37,6 +37,41 @@ export const smsPhonesOf = (p) => [...new Set(
   [p.textFrom, p.textFrom2, p.textFrom3, p.phone].map(normPhone).filter(Boolean),
 )];
 
+/**
+ * Other mechanics already claiming one of this mechanic's numbers.
+ *
+ * Two profiles with the same number is not a tidiness problem, it decides money. sms-inbound
+ * matches an incoming text with `limit 1` and no ordering, so the database returns whichever
+ * row it likes and that can differ between texts -- meaning the same mechanic's job bills at
+ * one labor rate today and another tomorrow, and the CSV goes to whichever email came back.
+ *
+ * It has happened: two "RF Repair" profiles shared a number while disagreeing about both
+ * ($115 against $125, two different inboxes). Nothing warned anyone, and it was only found by
+ * reading the live table. A wrong rate on a sent invoice cannot be taken back.
+ *
+ * Archived profiles still count. Archiving does not clear the number -- the row is rebuilt
+ * from the profile on every save -- so an archived duplicate collides exactly as hard.
+ */
+export function phoneClashes(profile, profiles) {
+  const mine = new Set(smsPhonesOf(profile || {}));
+  if (!mine.size) return [];
+
+  const out = [];
+  for (const other of (profiles || [])) {
+    if (!other || other.id === (profile && profile.id)) continue;
+    const shared = smsPhonesOf(other).filter((n) => mine.has(n));
+    if (shared.length) {
+      out.push({
+        id: other.id,
+        businessName: String(other.businessName || 'Unnamed mechanic'),
+        archived: !!other.archived,
+        numbers: shared,
+      });
+    }
+  }
+  return out;
+}
+
 /** Normalise a US phone to E.164, the form Twilio sends and `mechanics.sms_phone` stores. */
 export const normPhone = (v) => {
   const digits = String(v || '').replace(/\D/g, '');
@@ -612,8 +647,50 @@ export function missingBusiness(profile) {
  *
  * Keep it ASCII. There is a test that fails if it stops being.
  */
+/**
+ * The TLDs the server's link detector knows about. Kept identical to LOOKS_LIKE_A_LINK in
+ * draft-invoice/index.ts, and a test asserts they have not drifted apart -- if the server
+ * learns a new one and this does not, a name ending in it sails straight through.
+ */
+export const LINK_TLDS = ['com', 'net', 'org', 'io', 'co', 'us', 'biz', 'info', 'app', 'dev', 'link', 'me'];
+
+/**
+ * A customer's name, made safe to put in a text message.
+ *
+ * The name comes out of the AI reading a mechanic's words, so nothing in our code chose it, and
+ * two things can ride in on it.
+ *
+ * A link. QuickTurn's A2P registration says no links, and a customer called "Acme.com Trucking"
+ * puts a domain in a carrier-visible message on every invoice billed to them. The ask path
+ * already refuses a link outright, but refusing is not available here -- the invoice has to go
+ * out -- so the domain is defused instead: the TLD is dropped and "Acme.com Trucking" reads as
+ * "Acme Trucking", which is still the name the mechanic recognises.
+ *
+ * A character outside GSM-7. One curly apostrophe drops the segment from 160 characters to 70
+ * and doubles what every invoice to that customer costs.
+ *
+ * Capped as well, because the rest of the message has to fit alongside it, and a plain cut
+ * rather than an ellipsis -- the single-character one is itself outside GSM-7.
+ */
+export function smsSafeName(name, max = 40) {
+  const stripped = String(name || '')
+    // Keep the letters rather than losing them. Stripping first would turn Jose into "Jos" and
+    // Bob's into "Bob s" -- a mangled name on the mechanic's own notification, when the accent
+    // and the curly quote both have perfectly good GSM-7 equivalents.
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[‘’‛]/g, "'")
+    .replace(/[“”]/g, '')
+    .replace(/[‐-―]/g, '-')
+    .replace(/https?:\/\//gi, ' ')
+    .replace(/\bwww\./gi, ' ')
+    // The dot and the TLD go; the readable part of the name stays.
+    .replace(new RegExp(`\\b([a-z0-9][a-z0-9-]*)\\.(?:${LINK_TLDS.join('|')})\\b`, 'gi'), '$1');
+  const safe = gsmSafe(stripped);
+  return safe.length > max ? safe.slice(0, max).trim() : safe;
+}
+
 export const invoiceSmsText = (profile, invoice) => `Invoice #${invoice.number} for `
-  + `${invoice.job.billTo} - ${money(calc(profile, invoice.job).total)}.`
+  + `${smsSafeName(invoice.job.billTo)} - ${money(calc(profile, invoice.job).total)}.`
   + ' Forward this image to your customer. Thank you!';
 
 export function csvFor(invoices, profileFor) {

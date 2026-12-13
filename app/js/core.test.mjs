@@ -8,6 +8,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 import {
   applyDraft, blankJob, blankProfile, calc, cents, csvFor, missingBusiness, missingRequired,
@@ -15,7 +20,7 @@ import {
   compareDraft, correctionSummary,
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
   readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
-  askableMissing, askSmsText, smsSegments,
+  askableMissing, askSmsText, smsSegments, smsSafeName, LINK_TLDS, phoneClashes,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -1101,6 +1106,85 @@ test('invoiceSmsText() stays inside GSM-7, so one invoice is one billed segment'
   assert.ok(text.includes('Mountain Freight Services'), 'and who it is for');
   assert.ok(text.includes('$'), 'and what it came to');
   assert.ok(/Forward this image/.test(text), 'and what to do with it');
+});
+
+test('a customer name cannot put a link or a UCS-2 character in the invoice text', () => {
+  // The old test here passed a clean name, so it checked the template and never the name that
+  // gets interpolated into it. The name comes out of the AI reading a mechanic's words, and it
+  // goes out on every single job -- a link in it is an A2P problem, not a cosmetic one.
+  const LINK = /https?:\/\/|www\.|\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|io|co|us|biz|info|app|dev|link|me)\b/i;
+  const p = blankProfile('p1');
+
+  const hostile = [
+    'Acme.com Trucking', 'www.quickturn.com', 'http://evil.io/redirect',
+    'Bob’s Diesel — Ogden', 'José Hauling', 'Fleet.co',
+    'Intermountain Regional Freight and Logistics Company LLC and Partners',
+  ];
+  for (const billTo of hostile) {
+    const text = invoiceSmsText(p, {
+      number: 1042,
+      job: job({ billTo, laborHours: 2, parts: [{ desc: 'Starter', cost: 612, qty: 1 }] }),
+    });
+    assert.ok(!LINK.test(text), `a carrier would read a link in: ${text}`);
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      assert.ok(c === 10 || (c >= 32 && c <= 126),
+        `${JSON.stringify(ch)} forces UCS-2 and doubles the cost: ${text}`);
+    }
+    assert.ok(text.length <= 160, `must stay one segment, got ${text.length}: ${text}`);
+  }
+
+  // Readable, not merely safe. A mechanic has to recognise who the invoice is for, so the
+  // letters are kept wherever there is a GSM-7 equivalent rather than blanked.
+  assert.equal(smsSafeName('Acme.com Trucking'), 'Acme Trucking');
+  assert.equal(smsSafeName('José Hauling'), 'Jose Hauling');
+  assert.equal(smsSafeName('Bob’s Diesel — Ogden'), "Bob's Diesel - Ogden");
+  assert.equal(smsSafeName('Mountain Freight Co.'), 'Mountain Freight Co.', 'an ordinary name is untouched');
+});
+
+test('phoneClashes() finds two mechanics claiming one number', () => {
+  // This really happened: two "RF Repair" profiles shared a number and disagreed about the
+  // labor rate ($115 against $125) and the email. sms-inbound matches with `limit 1` and no
+  // ordering, so which one billed the job was genuinely unpredictable, and nothing warned
+  // anyone -- it was found by reading the live table.
+  const a = { ...blankProfile('a'), businessName: 'RF Repair', phone: '8013582681' };
+  const b = { ...blankProfile('b'), businessName: 'RF Repair (old)', phone: '8013582681' };
+  const c = { ...blankProfile('c'), businessName: 'Koby Repair', phone: '8326092284' };
+
+  const hit = phoneClashes(a, [a, b, c]);
+  assert.equal(hit.length, 1, 'one clash, and never with itself');
+  assert.equal(hit[0].businessName, 'RF Repair (old)');
+  assert.deepEqual(hit[0].numbers, ['+18013582681']);
+  assert.deepEqual(phoneClashes(c, [a, b, c]), [], 'a number nobody shares is not a clash');
+
+  // Archiving does not clear the number -- the row is rebuilt from the profile on every save --
+  // so an archived duplicate collides exactly as hard and has to still be reported.
+  const archived = { ...b, archived: true };
+  const still = phoneClashes(a, [a, archived, c]);
+  assert.equal(still.length, 1, 'an archived profile still holds the number');
+  assert.equal(still[0].archived, true, 'and the warning has to say so, or the fix looks done');
+
+  // Matched after normalising, since the two profiles will rarely be typed the same way.
+  const typed = { ...blankProfile('d'), businessName: 'Same number, typed differently', textFrom: '(801) 358-2681' };
+  assert.equal(phoneClashes(a, [a, typed]).length, 1, '(801) 358-2681 is 8013582681');
+
+  // A profile with no number at all must not match every other empty one.
+  const blank1 = { ...blankProfile('e'), phone: '', textFrom: '' };
+  const blank2 = { ...blankProfile('f'), phone: '', textFrom: '' };
+  assert.deepEqual(phoneClashes(blank1, [blank1, blank2]), [],
+    'two profiles with no number do not clash');
+});
+
+test('the link TLDs here match the ones the server refuses', async () => {
+  // Two copies of one list. If the server learns a new TLD and this does not, a customer name
+  // ending in it is sanitised by nobody and goes out as a link.
+  const src = await readFile(
+    join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8',
+  );
+  const m = src.match(/\(\?:((?:[a-z]+\|)+[a-z]+)\)\\b\/i;/);
+  assert.ok(m, 'could not find the server link pattern to compare against');
+  assert.deepEqual([...LINK_TLDS].sort(), m[1].split('|').sort(),
+    'core.js and draft-invoice disagree about what looks like a link');
 });
 
 test('invoiceSmsText() still fits one segment for a long customer name', () => {
