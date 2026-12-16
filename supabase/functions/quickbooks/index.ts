@@ -252,6 +252,18 @@ async function pushInvoice(invoiceId: string) {
       SalesItemLineDetail: { ItemRef: { value: await itemFor(c, "Sales Tax", cache) }, Qty: 1, UnitPrice: totals.tax },
     });
   }
+  // Sales tax switched ON: QuickBooks' automated sales tax works the tax out from addresses it
+  // may not have (no ship-to on a roadside job), and can land on a different number than the
+  // customer was actually charged. The invoice the customer saw is the record, so QuickTurn's
+  // tax is sent as an override -- Intuit honours TxnTaxDetail.TotalTax when a TxnTaxCodeRef is
+  // given. With no usable tax code in this company, QuickBooks' own figure stands and the
+  // difference is reported back (totalsMatch false) rather than hidden.
+  let txnTax: Record<string, unknown> | null = null;
+  if (usesSalesTax && totals.tax > 0) {
+    const codes = (await query(c, "select Id, Name, Taxable from TaxCode where Active = true"))?.QueryResponse?.TaxCode ?? [];
+    const code = codes.find((t: Record<string, unknown>) => t.Taxable && /^\d+$/.test(String(t.Id)));
+    if (code) txnTax = { TxnTaxCodeRef: { value: code.Id }, TotalTax: totals.tax };
+  }
   const memo = [job.po ? `PO ${job.po}` : "", job.unit ? `Unit ${job.unit}` : "", job.vehicle ? String(job.vehicle) : "", job.work ? String(job.work) : ""]
     .filter(Boolean).join(" · ").slice(0, 1000);
   const body: Record<string, unknown> = {
@@ -261,6 +273,7 @@ async function pushInvoice(invoiceId: string) {
     ...(inv.number ? { DocNumber: String(inv.number).slice(0, 21) } : {}),
     ...(memo ? { CustomerMemo: { value: memo } } : {}),
     PrivateNote: `Created by QuickTurn (invoice ${inv.id})`,
+    ...(txnTax ? { TxnTaxDetail: txnTax } : {}),
   };
 
   const prior = (await dbGet(`qbo_invoice_sync?invoice_id=eq.${encodeURIComponent(inv.id)}&select=*`))[0];
