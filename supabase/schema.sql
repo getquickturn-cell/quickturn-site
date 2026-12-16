@@ -341,3 +341,53 @@ drop policy if exists "team read outbound" on public.outbound_messages;
 create policy "team read outbound" on public.outbound_messages for select to authenticated using (true);
 -- Inserts come only from the edge functions (service role bypasses RLS). Nothing in the app
 -- writes here: a row claiming a text was sent when none was is worse than no row at all.
+
+-- ---------------------------------------------------------------------------------------------
+-- QuickBooks Online connection (Intuit OAuth 2.0)
+--
+-- Tokens are the keys to a mechanic's books, so these tables have RLS switched on and NO policy
+-- for `authenticated`: the browser can never read or write them. Only the `quickbooks` edge
+-- function (service role) touches them, and it hands the app non-secret status only.
+-- ---------------------------------------------------------------------------------------------
+create table if not exists public.qbo_connections (
+  mechanic_id        text primary key references public.mechanics(id) on delete cascade,
+  realm_id           text not null,              -- the QuickBooks company id
+  env                text not null default 'sandbox',  -- sandbox | production
+  access_token       text not null,
+  refresh_token      text not null,
+  access_expires_at  timestamptz not null,
+  refresh_expires_at timestamptz not null,
+  company_name       text,
+  needs_reconnect    boolean not null default false,  -- set when Intuit rejects the refresh token
+  connected_at       timestamptz not null default now(),
+  updated_at         timestamptz not null default now()
+);
+alter table public.qbo_connections enable row level security;
+
+-- One-time "connect your QuickBooks" links. The team creates one for a mechanic; the mechanic
+-- opens it and signs in to Intuit. `state` doubles as the CSRF token Intuit hands back.
+create table if not exists public.qbo_oauth_states (
+  state       text primary key,
+  mechanic_id text not null references public.mechanics(id) on delete cascade,
+  created_by  uuid,
+  created_at  timestamptz not null default now(),
+  expires_at  timestamptz not null default now() + interval '7 days',
+  used_at     timestamptz
+);
+alter table public.qbo_oauth_states enable row level security;
+
+-- Which QuickTurn invoice became which QuickBooks invoice, so a second push updates rather
+-- than duplicates, and so a mismatch in totals (QuickBooks' own sales tax) is on record.
+create table if not exists public.qbo_invoice_sync (
+  invoice_id   text primary key references public.invoices(id) on delete cascade,
+  mechanic_id  text references public.mechanics(id) on delete cascade,
+  realm_id     text not null,
+  qbo_id       text not null,
+  qbo_doc      text,
+  qbo_total    numeric(12,2),
+  our_total    numeric(12,2),
+  synced_at    timestamptz not null default now()
+);
+alter table public.qbo_invoice_sync enable row level security;
+drop policy if exists "team read qbo sync" on public.qbo_invoice_sync;
+create policy "team read qbo sync" on public.qbo_invoice_sync for select to authenticated using (true);

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickBooks connection | QuickTurn LLC</title>
+<meta name="description" content="Connect QuickBooks to QuickTurn.">
+<style>
+  :root { --paper:#F6F5F2; --charcoal:#22262B; --brown:#B5603F; --muted:#6B7079; --line:#D3D0C9; }
+  body { margin:0; background:var(--paper); color:var(--charcoal); font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:40px 20px 80px; }
+  a { color:var(--brown); }
+  h1 { font-size:2rem; margin:0 0 4px; }
+  h2 { font-size:1.2rem; margin:32px 0 8px; padding-top:16px; border-top:1px solid var(--line); }
+  .muted { color:var(--muted); }
+  .box { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">&larr; QuickTurn</a></p>
+  <div id="ok">
+    <h1>QuickBooks is connected</h1>
+    <p class="muted">QuickTurn LLC</p>
+    <p>You're all set. From now on, when an invoice is approved, QuickTurn adds it straight into your QuickBooks Online with the customer, line items and sales tax. No file to upload.</p>
+    <p>You can close this page. You can disconnect anytime from QuickBooks (Apps &rarr; My apps) or by asking us.</p>
+  </div>
+  <div id="err" hidden>
+    <h1>QuickBooks didn't connect</h1>
+    <p class="muted">QuickTurn LLC</p>
+    <p id="why">Something went wrong while connecting your QuickBooks.</p>
+    <p>Please ask the QuickTurn team for a new connect link, or email <a href="mailto:getquickturn@gmail.com">getquickturn@gmail.com</a>.</p>
+  </div>
+</main>
+<script>
+  var e = new URLSearchParams(location.search).get('error');
+  var msg = { link: 'This connect link has expired or was already used.', denied: 'The connection was cancelled in QuickBooks.', token: "QuickBooks didn't finish the sign-in.", setup: "QuickBooks connections aren't switched on yet.", server: 'Something went wrong on our side.' };
+  if (e) { document.getElementById('ok').hidden = true; document.getElementById('err').hidden = false; if (msg[e]) document.getElementById('why').textContent = msg[e]; }
+</script>
+</body>
+</html>

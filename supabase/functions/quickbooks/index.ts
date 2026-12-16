@@ -1,0 +1,382 @@
+// QuickTurn: quickbooks (Supabase Edge Function)
+//
+// Connects a mechanic's QuickBooks Online company to QuickTurn (Intuit OAuth 2.0) and creates
+// their approved invoices directly in QuickBooks -- the fix for QuickBooks refusing CSV invoice
+// imports whenever sales tax is switched on.
+//
+// IMPORTANT: turn OFF "Verify JWT" for this function. Intuit's redirect (and a mechanic opening
+// their connect link) cannot carry a Supabase login. Every team action below checks the caller's
+// login itself, the same way draft-invoice does.
+//
+// Routes
+//   GET  /quickbooks/start?s=STATE      mechanic opens their connect link -> sent to Intuit sign-in
+//   GET  /quickbooks/callback?...       Intuit sends them back here; tokens saved; -> thank-you page
+//   POST /quickbooks {action:"link", mechanicId}        team: make a connect link for a mechanic
+//   POST /quickbooks {action:"status"}                  team: which mechanics are connected
+//   POST /quickbooks {action:"invoice", invoiceId}      team: create/update the invoice in QBO
+//   POST /quickbooks {action:"disconnect", mechanicId}  team: revoke and forget the connection
+//
+// Secrets (Edge Functions > Secrets)
+//   QBO_CLIENT_ID / QBO_CLIENT_SECRET   from Intuit Developer > Keys and credentials
+//   QBO_ENV                              "sandbox" (default) or "production" -- must match the keys
+//   ALLOWED_EMAILS                       same team allow-list draft-invoice uses
+// Provided automatically: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
+
+// Prices come from the same calc() the app and the invoice image use, so QuickBooks gets the
+// exact lines the customer saw. Pinned to a commit: a deploy from the dashboard editor cannot
+// reach files outside this function's folder.
+import { calc, num } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/a5ca6877b1a3b8f05e0809a87b3c01c3f0f4dd56/app/js/core.js";
+
+function secret(...names: string[]): string {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const env = Deno.env.toObject();
+  for (const n of names) if (env[n]?.trim()) return env[n].trim();
+  const wanted = names.map(norm);
+  for (const [k, v] of Object.entries(env)) if (v?.trim() && wanted.includes(norm(k))) return v.trim();
+  return "";
+}
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+// Supabase serves HTML from *.supabase.co as plain text, so every page a person sees lives on
+// getquickturn.com and this function only redirects there.
+const SITE = "https://getquickturn.com";
+const redirect = (to: string) => new Response(null, { status: 302, headers: { Location: to } });
+
+const SUPA = Deno.env.get("SUPABASE_URL") ?? "";
+const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const db = { apikey: SERVICE, Authorization: `Bearer ${SERVICE}`, "Content-Type": "application/json" };
+const REDIRECT_URI = `${SUPA}/functions/v1/quickbooks/callback`;
+const SCOPE = "com.intuit.quickbooks.accounting";
+const MINOR = "75";
+
+const qboEnv = () => (secret("QBO_ENV") || "sandbox").toLowerCase() === "production" ? "production" : "sandbox";
+const apiBase = (env: string) => env === "production"
+  ? "https://quickbooks.api.intuit.com" : "https://sandbox-quickbooks.api.intuit.com";
+
+// ---------- Intuit's discovery document (endpoints are read from it, not hard-coded) ----------
+let discovery: Record<string, Record<string, string>> = {};
+async function endpoints(env: string) {
+  if (discovery[env]) return discovery[env];
+  const url = env === "production"
+    ? "https://developer.api.intuit.com/.well-known/openid_configuration"
+    : "https://developer.api.intuit.com/.well-known/openid_sandbox_configuration";
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`Intuit discovery document unavailable (${r.status})`);
+  discovery[env] = await r.json();
+  return discovery[env];
+}
+
+// ---------- small database helpers (service role; RLS keeps the browser out of these tables) ----------
+async function dbGet(path: string) {
+  const r = await fetch(`${SUPA}/rest/v1/${path}`, { headers: db });
+  if (!r.ok) throw new Error(`Database read failed (${r.status}): ${(await r.text()).slice(0, 200)}`);
+  return await r.json();
+}
+async function dbWrite(method: string, path: string, body: unknown, prefer = "return=minimal") {
+  const r = await fetch(`${SUPA}/rest/v1/${path}`, { method, headers: { ...db, Prefer: prefer }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`Database write failed (${r.status}): ${(await r.text()).slice(0, 200)}`);
+  return prefer.includes("representation") ? await r.json() : null;
+}
+
+// ---------- team login check ----------
+async function teamUser(req: Request) {
+  const who = await fetch(`${SUPA}/auth/v1/user`, { headers: { Authorization: req.headers.get("Authorization") ?? "", apikey: ANON } });
+  if (!who.ok) return null;
+  const user = await who.json();
+  const allowed = (Deno.env.get("ALLOWED_EMAILS") ?? "").toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
+  return allowed.includes(String(user?.email ?? "").toLowerCase()) ? user : null;
+}
+
+// ---------- tokens ----------
+const basicAuth = () => "Basic " + btoa(`${secret("QBO_CLIENT_ID")}:${secret("QBO_CLIENT_SECRET")}`);
+
+async function tokenRequest(env: string, form: Record<string, string>) {
+  const ep = await endpoints(env);
+  // One retry on a network or 5xx failure; a 4xx is a real answer and is returned as-is.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await fetch(ep.token_endpoint, {
+        method: "POST",
+        headers: { Authorization: basicAuth(), Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(form),
+      });
+      const tid = r.headers.get("intuit_tid");
+      const body = await r.json().catch(() => ({}));
+      if (r.status >= 500 && attempt < 2) continue;
+      return { ok: r.ok, status: r.status, body, tid };
+    } catch (e) {
+      if (attempt >= 2) throw e;
+    }
+  }
+}
+
+const expiresAt = (seconds: number) => new Date(Date.now() + (Number(seconds) || 3600) * 1000).toISOString();
+
+class ReconnectNeeded extends Error {}
+
+// A connection with a valid access token, refreshed only when it is about to expire.
+async function liveConnection(mechanicId: string) {
+  const rows = await dbGet(`qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}&select=*`);
+  const c = rows[0];
+  if (!c) throw new ReconnectNeeded("This mechanic hasn't connected QuickBooks yet.");
+  if (c.needs_reconnect) throw new ReconnectNeeded("QuickBooks needs to be reconnected for this mechanic.");
+  if (Date.parse(c.access_expires_at) - Date.now() > 5 * 60 * 1000) return c;
+
+  if (Date.parse(c.refresh_expires_at) <= Date.now()) {
+    await dbWrite("PATCH", `qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, { needs_reconnect: true, updated_at: new Date().toISOString() });
+    throw new ReconnectNeeded("The QuickBooks connection expired. Send the mechanic a new connect link.");
+  }
+  const t = await tokenRequest(c.env, { grant_type: "refresh_token", refresh_token: c.refresh_token });
+  if (!t.ok) {
+    console.error("QBO refresh failed", t.status, JSON.stringify(t.body).slice(0, 300), "intuit_tid", t.tid);
+    if (t.body?.error === "invalid_grant") {
+      await dbWrite("PATCH", `qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, { needs_reconnect: true, updated_at: new Date().toISOString() });
+      throw new ReconnectNeeded("QuickBooks needs to be reconnected for this mechanic (the sign-in was revoked or expired).");
+    }
+    throw new Error(`Couldn't refresh the QuickBooks sign-in (${t.status}).`);
+  }
+  // Intuit rotates refresh tokens: always keep the newest one.
+  const upd = {
+    access_token: t.body.access_token,
+    refresh_token: t.body.refresh_token ?? c.refresh_token,
+    access_expires_at: expiresAt(t.body.expires_in),
+    refresh_expires_at: expiresAt(t.body.x_refresh_token_expires_in ?? 8640000),
+    updated_at: new Date().toISOString(),
+  };
+  await dbWrite("PATCH", `qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, upd);
+  return { ...c, ...upd };
+}
+
+// ---------- QuickBooks API ----------
+async function qbo(c: Record<string, string>, method: string, path: string, body?: unknown) {
+  const sep = path.includes("?") ? "&" : "?";
+  const url = `${apiBase(c.env)}/v3/company/${c.realm_id}/${path}${sep}minorversion=${MINOR}`;
+  const r = await fetch(url, {
+    method,
+    headers: { Authorization: `Bearer ${c.access_token}`, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const tid = r.headers.get("intuit_tid");
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    // intuit_tid is what Intuit support asks for when tracing a failed call.
+    const detail = out?.Fault?.Error?.map((e: Record<string, string>) => `${e.Message}${e.Detail ? `: ${e.Detail}` : ""}`).join("; ") || JSON.stringify(out).slice(0, 300);
+    console.error("QBO API error", method, path.split("?")[0], r.status, detail, "intuit_tid", tid);
+    if (r.status === 401) throw new ReconnectNeeded("QuickBooks rejected the sign-in. Reconnect QuickBooks for this mechanic.");
+    throw new Error(`QuickBooks said: ${detail}`);
+  }
+  return out;
+}
+const query = (c: Record<string, string>, q: string) => qbo(c, "GET", `query?query=${encodeURIComponent(q)}`);
+const esc = (s: string) => String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+async function findOrCreateCustomer(c: Record<string, string>, job: Record<string, unknown>) {
+  const name = String(job.billTo ?? "").trim().slice(0, 100);
+  if (!name) throw new Error("This invoice has no customer name, which QuickBooks requires.");
+  const found = await query(c, `select Id, DisplayName from Customer where DisplayName = '${esc(name)}'`);
+  const hit = found?.QueryResponse?.Customer?.[0];
+  if (hit) return hit.Id;
+  const cust: Record<string, unknown> = { DisplayName: name };
+  const addr = String(job.billAddress ?? "").trim();
+  if (addr) cust.BillAddr = { Line1: addr.slice(0, 500) };
+  const contact = String(job.billContact ?? "").trim();
+  if (contact) cust.Notes = `Contact: ${contact}`.slice(0, 2000);
+  const made = await qbo(c, "POST", "customer", cust);
+  return made.Customer.Id;
+}
+
+// One QuickBooks product/service per kind of line (Labor, Parts...), created on first use.
+async function itemFor(c: Record<string, string>, kind: string, cache: Map<string, string>) {
+  if (cache.has(kind)) return cache.get(kind)!;
+  const found = await query(c, `select Id, Name from Item where Name = '${esc(kind)}'`);
+  let id = found?.QueryResponse?.Item?.[0]?.Id;
+  if (!id) {
+    const acct = await query(c, "select Id, Name from Account where AccountType = 'Income' MAXRESULTS 1");
+    const income = acct?.QueryResponse?.Account?.[0];
+    if (!income) throw new Error("This QuickBooks company has no income account to put sales in.");
+    const made = await qbo(c, "POST", "item", { Name: kind, Type: "Service", IncomeAccountRef: { value: income.Id } });
+    id = made.Item.Id;
+  }
+  cache.set(kind, id);
+  return id;
+}
+
+async function pushInvoice(invoiceId: string) {
+  const inv = (await dbGet(`invoices?id=eq.${encodeURIComponent(invoiceId)}&select=*`))[0];
+  if (!inv) throw new Error("Invoice not found.");
+  const mech = (await dbGet(`mechanics?id=eq.${encodeURIComponent(inv.mechanic_id)}&select=id,data`))[0];
+  if (!mech) throw new Error("This invoice's mechanic profile is missing.");
+  const c = await liveConnection(mech.id);
+  const job = inv.data?.job ?? inv.data ?? {};
+  const p = mech.data ?? {};
+  const totals = calc(p, job);
+  if (!totals.lines.length) throw new Error("This invoice has no line items.");
+
+  const prefs = await qbo(c, "GET", "preferences");
+  const usesSalesTax = !!prefs?.Preferences?.TaxPrefs?.UsingSalesTax;
+
+  const customerId = await findOrCreateCustomer(c, job);
+  const cache = new Map<string, string>();
+  const Line = [];
+  for (const l of totals.lines) {
+    Line.push({
+      DetailType: "SalesItemLineDetail",
+      Amount: l.amount,
+      Description: String(l.desc ?? l.kind).slice(0, 4000),
+      SalesItemLineDetail: {
+        ItemRef: { value: await itemFor(c, l.kind, cache) },
+        Qty: l.qty,
+        UnitPrice: l.rate,
+        // Only parts are taxable in QuickTurn. QuickBooks' own sales tax engine works out the
+        // rate from the customer's address, so the total can differ a little from ours -- the
+        // difference is recorded below rather than hidden.
+        ...(usesSalesTax ? { TaxCodeRef: { value: l.taxable ? "TAX" : "NON" } } : {}),
+      },
+    });
+  }
+  const memo = [job.po ? `PO ${job.po}` : "", job.unit ? `Unit ${job.unit}` : "", job.vehicle ? String(job.vehicle) : "", job.work ? String(job.work) : ""]
+    .filter(Boolean).join(" · ").slice(0, 1000);
+  const body: Record<string, unknown> = {
+    CustomerRef: { value: customerId },
+    Line,
+    ...(job.date ? { TxnDate: String(job.date).slice(0, 10) } : {}),
+    ...(inv.number ? { DocNumber: String(inv.number).slice(0, 21) } : {}),
+    ...(memo ? { CustomerMemo: { value: memo } } : {}),
+    PrivateNote: `Created by QuickTurn (invoice ${inv.id})`,
+  };
+
+  const prior = (await dbGet(`qbo_invoice_sync?invoice_id=eq.${encodeURIComponent(inv.id)}&select=*`))[0];
+  let saved;
+  if (prior && prior.realm_id === c.realm_id) {
+    // Already in QuickBooks: update it in place rather than making a duplicate.
+    const cur = await qbo(c, "GET", `invoice/${prior.qbo_id}`);
+    saved = await qbo(c, "POST", "invoice", { ...body, Id: prior.qbo_id, SyncToken: cur.Invoice.SyncToken, sparse: false });
+  } else {
+    saved = await qbo(c, "POST", "invoice", body);
+  }
+  const q = saved.Invoice;
+  await dbWrite("POST", "qbo_invoice_sync?on_conflict=invoice_id", {
+    invoice_id: inv.id, mechanic_id: mech.id, realm_id: c.realm_id, qbo_id: q.Id, qbo_doc: q.DocNumber ?? null,
+    qbo_total: q.TotalAmt, our_total: totals.total, synced_at: new Date().toISOString(),
+  }, "resolution=merge-duplicates,return=minimal");
+  return {
+    qboId: q.Id, docNumber: q.DocNumber, qboTotal: q.TotalAmt, ourTotal: totals.total,
+    totalsMatch: Math.abs(Number(q.TotalAmt) - totals.total) < 0.01, updated: !!prior,
+  };
+}
+
+// ---------- routes ----------
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  const url = new URL(req.url);
+  const route = url.pathname.split("/").filter(Boolean).pop();
+
+  try {
+    if (!secret("QBO_CLIENT_ID") || !secret("QBO_CLIENT_SECRET")) {
+      return req.method === "GET" ? redirect(`${SITE}/quickbooks/connected/?error=setup`)
+        : json({ error: "QuickBooks isn't set up yet (QBO_CLIENT_ID / QBO_CLIENT_SECRET missing)." }, 500);
+    }
+
+    // Mechanic opens their connect link.
+    if (req.method === "GET" && route === "start") {
+      const s = url.searchParams.get("s") ?? "";
+      const row = (await dbGet(`qbo_oauth_states?state=eq.${encodeURIComponent(s)}&select=*`))[0];
+      if (!row || row.used_at || Date.parse(row.expires_at) < Date.now()) return redirect(`${SITE}/quickbooks/connected/?error=link`);
+      const ep = await endpoints(qboEnv());
+      const auth = new URL(ep.authorization_endpoint);
+      auth.search = new URLSearchParams({ client_id: secret("QBO_CLIENT_ID"), response_type: "code", scope: SCOPE, redirect_uri: REDIRECT_URI, state: s }).toString();
+      return redirect(auth.toString());
+    }
+
+    // Intuit sends the mechanic back.
+    if (req.method === "GET" && route === "callback") {
+      const s = url.searchParams.get("state") ?? "";
+      const code = url.searchParams.get("code") ?? "";
+      const realmId = url.searchParams.get("realmId") ?? "";
+      if (url.searchParams.get("error")) return redirect(`${SITE}/quickbooks/connected/?error=denied`);
+      // CSRF: the state must be one we issued, unused and unexpired.
+      const row = (await dbGet(`qbo_oauth_states?state=eq.${encodeURIComponent(s)}&select=*`))[0];
+      if (!row || row.used_at || Date.parse(row.expires_at) < Date.now() || !code || !realmId) {
+        console.error("QBO callback rejected", JSON.stringify({ stateFound: !!row, used: !!row?.used_at, hasCode: !!code, hasRealm: !!realmId }));
+        return redirect(`${SITE}/quickbooks/connected/?error=link`);
+      }
+      await dbWrite("PATCH", `qbo_oauth_states?state=eq.${encodeURIComponent(s)}`, { used_at: new Date().toISOString() });
+      const env = qboEnv();
+      const t = await tokenRequest(env, { grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI });
+      if (!t.ok) {
+        console.error("QBO token exchange failed", t.status, JSON.stringify(t.body).slice(0, 300), "intuit_tid", t.tid);
+        return redirect(`${SITE}/quickbooks/connected/?error=token`);
+      }
+      const conn = {
+        mechanic_id: row.mechanic_id, realm_id: realmId, env,
+        access_token: t.body.access_token, refresh_token: t.body.refresh_token,
+        access_expires_at: expiresAt(t.body.expires_in), refresh_expires_at: expiresAt(t.body.x_refresh_token_expires_in ?? 8640000),
+        needs_reconnect: false, connected_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      };
+      await dbWrite("POST", "qbo_connections?on_conflict=mechanic_id", conn, "resolution=merge-duplicates,return=minimal");
+      try {
+        const info = await qbo({ ...conn } as unknown as Record<string, string>, "GET", `companyinfo/${realmId}`);
+        await dbWrite("PATCH", `qbo_connections?mechanic_id=eq.${encodeURIComponent(row.mechanic_id)}`, { company_name: info?.CompanyInfo?.CompanyName ?? null });
+      } catch (_) { /* the name is a nicety */ }
+      return redirect(`${SITE}/quickbooks/connected/`);
+    }
+
+    if (req.method !== "POST") return json({ error: "Not found." }, 404);
+    const user = await teamUser(req);
+    if (!user) return json({ error: "Please sign in to QuickTurn first." }, 401);
+    const body = await req.json().catch(() => ({}));
+
+    if (body.action === "link") {
+      const mechanicId = String(body.mechanicId ?? "");
+      const m = (await dbGet(`mechanics?id=eq.${encodeURIComponent(mechanicId)}&select=id`))[0];
+      if (!m) return json({ error: "Unknown mechanic." }, 404);
+      const bytes = crypto.getRandomValues(new Uint8Array(24));
+      const state = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      await dbWrite("POST", "qbo_oauth_states", { state, mechanic_id: mechanicId, created_by: user.id });
+      return json({ url: `${SUPA}/functions/v1/quickbooks/start?s=${state}`, expiresInDays: 7 });
+    }
+
+    if (body.action === "status") {
+      const rows = await dbGet("qbo_connections?select=mechanic_id,realm_id,env,company_name,needs_reconnect,connected_at,refresh_expires_at");
+      return json({ env: qboEnv(), connections: rows });
+    }
+
+    if (body.action === "invoice") {
+      try {
+        return json({ ok: true, ...(await pushInvoice(String(body.invoiceId ?? ""))) });
+      } catch (e) {
+        if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
+        throw e;
+      }
+    }
+
+    if (body.action === "disconnect") {
+      const mechanicId = String(body.mechanicId ?? "");
+      const c = (await dbGet(`qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}&select=*`))[0];
+      if (c) {
+        const ep = await endpoints(c.env);
+        const r = await fetch(ep.revocation_endpoint, {
+          method: "POST",
+          headers: { Authorization: basicAuth(), Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify({ token: c.refresh_token }),
+        });
+        if (!r.ok) console.error("QBO revoke failed", r.status, "intuit_tid", r.headers.get("intuit_tid"));
+        await fetch(`${SUPA}/rest/v1/qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, { method: "DELETE", headers: db });
+      }
+      return json({ ok: true, disconnected: !!c });
+    }
+
+    return json({ error: "Unknown action." }, 400);
+  } catch (e) {
+    console.error("quickbooks function error", e);
+    const msg = e instanceof Error ? e.message : "Something went wrong with QuickBooks.";
+    return req.method === "GET" ? redirect(`${SITE}/quickbooks/connected/?error=server`) : json({ error: msg }, 500);
+  }
+});
