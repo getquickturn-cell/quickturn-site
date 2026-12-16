@@ -1049,3 +1049,11 @@ input.code { max-width: 300px; }
    or an unopened tab still shows there is something going cold. */
 .tag.late { background: var(--danger-bg); color: var(--danger); }
 .count.late { background: var(--danger); color: #fff; }
+
+/* QuickBooks. Intuit's green, so the button reads as "this goes to QuickBooks" at a glance.
+   Intuit asks for its official "Connect to QuickBooks" button artwork in a listed app; swap the
+   image in here when we have it. */
+.btn.qb-connect, .btn.qb-send { background: #2ca01c; border-color: #2ca01c; color: #fff; font-weight: 600; }
+.btn.qb-connect:hover:not(:disabled), .btn.qb-send:hover:not(:disabled) { background: #238016; border-color: #238016; }
+.qb-link-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.qb-link-box .note { margin-bottom: 8px; }

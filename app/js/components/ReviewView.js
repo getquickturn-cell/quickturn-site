@@ -11,7 +11,7 @@
  *     is why a draft with no customer name looked finished.
  */
 
-import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
+import { computed, onMounted, ref, watch } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { calc, money, num, pricesInProse, smsSegments } from '../core.js';
 import { renderInvoicePng } from '../render-invoice.js';
@@ -126,7 +126,19 @@ export default {
       state.view = 'jobs';
     }
 
+    // ---- QuickBooks ----
+    // Status once per visit, and the "already in QuickBooks as #1007" line per invoice.
+    onMounted(() => store.loadQuickBooks());
+    watch(() => state.editingId, (id) => store.loadQbSync(id), { immediate: true });
+    const qbConnected = computed(() => store.qbConnected(profile.value.id));
+    const qbCompany = computed(() => store.qbConnectionFor(profile.value.id)?.company_name || 'QuickBooks');
+    const qbSync = computed(() => (state.editingId && state.qbSync[state.editingId]) || null);
+    const qbSyncMatches = computed(() => !qbSync.value
+      || Math.abs(num(qbSync.value.qbo_total) - num(qbSync.value.our_total)) < 0.01);
+
     return {
+      qbConnected, qbCompany, qbSync, qbSyncMatches,
+      sendToQuickBooks: store.sendToQuickBooks,
       state, notes, showTruck, showDrafting, draftingOpen, showHeard, sourceMessages, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
       canAsk, askMessage, askCost, when,
       // Only on the way open. `toggle` fires both ways, and reloading on close would spend a
@@ -420,9 +432,22 @@ export default {
             {{ state.busy === 'ask' ? 'Texting…' : 'Text the mechanic' }}
           </button>
           <button class="btn green" @click="save">Save draft</button>
+          <button v-if="qbConnected" class="btn qb-send"
+                  :disabled="missing.length > 0 || state.qbBusy === 'send'" @click="sendToQuickBooks">
+            {{ state.qbBusy === 'send' ? 'Sending…' : (qbSync ? 'Update in QuickBooks' : 'Send to QuickBooks') }}
+          </button>
           <button class="btn" @click="downloadCsv">QuickBooks CSV</button>
           <button v-if="deletable" class="btn warn-btn" @click="discard">Delete draft</button>
         </div>
+
+        <p v-if="state.qbMsg" class="note"
+           :class="state.qbOk === null ? '' : (state.qbOk ? 'ok' : 'warn')">
+          {{ state.qbMsg }}
+        </p>
+        <p v-else-if="qbSync" class="note" :class="qbSyncMatches ? 'ok' : 'warn'">
+          In {{ qbCompany }} as invoice #{{ qbSync.qbo_doc }}, {{ money(qbSync.qbo_total) }}.
+          <template v-if="!qbSyncMatches">QuickTurn says {{ money(qbSync.our_total) }}, so check the tax there.</template>
+        </p>
 
         <p v-if="state.sendStatus" class="note"
            :class="state.sendOk === null ? '' : (state.sendOk ? 'ok' : 'warn')">
@@ -437,8 +462,12 @@ export default {
              leave, and to whom. -->
         <p v-else class="note">
           Texts the invoice image to {{ profile.textFrom || profile.phone || 'the mechanic' }}
-          for them to forward to their customer, and emails the QuickBooks CSV and a PDF copy
-          to {{ profile.email || 'the mechanic' }} for their own books.
+          for them to forward to their customer, and emails
+          <template v-if="qbConnected">a PDF copy to {{ profile.email || 'the mechanic' }}. It also
+            goes straight into their QuickBooks ({{ qbCompany }}), and the email tells them not to
+            import the CSV.</template>
+          <template v-else>the QuickBooks CSV and a PDF copy to {{ profile.email || 'the mechanic' }}
+            for their own books.</template>
         </p>
       </div>
     </div>

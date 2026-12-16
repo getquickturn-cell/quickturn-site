@@ -508,10 +508,16 @@ async function emailInvoice(body: Record<string, unknown>): Promise<Response> {
   // mechanic set up before this existed has no answer recorded, and guessing "off" for them is
   // the wrong advice for the only people it matters to.
   const qb = ["on", "off"].includes(String(body.qbSalesTax ?? "")) ? String(body.qbSalesTax) : "";
-  const csvLine = qb === "off"
+  // Already created in their QuickBooks through the direct connection (functions/quickbooks).
+  // Importing the CSV as well would put the same invoice in their books twice, so the email says
+  // so plainly and drops the import advice.
+  const synced = body.qbSynced === true;
+  const csvLine = synced
+    ? `  ${base}.csv — for your records only. This invoice is already in your QuickBooks, so do not import it (that would make a duplicate).`
+    : qb === "off"
     ? `  ${base}.csv — import straight into QuickBooks`
     : `  ${base}.csv — the invoice as data, for QuickBooks or for whoever does your books`;
-  const advice = qb === "off"
+  const advice = synced ? "" : qb === "off"
     ? ""
     : qb === "on"
       ? "Your QuickBooks has sales tax switched on, and QuickBooks will not import an invoice "

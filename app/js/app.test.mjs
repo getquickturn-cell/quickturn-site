@@ -891,7 +891,8 @@ test('the CSV email stops telling a tax-on mechanic to do something QuickBooks r
     'the email no longer says what to do instead of importing');
 
   // And the flag has to actually arrive, from both senders, or every mechanic reads as unknown.
-  assert.ok(/qbSalesTax: p\.qbSalesTax/.test(store),
+  // (Blanked only when the invoice is already in their QuickBooks through the direct connection.)
+  assert.ok(/qbSalesTax: (inQuickBooks \? '' : \()?p\.qbSalesTax/.test(store),
     'the app no longer sends the mechanic\'s QuickBooks setting with the email');
   assert.ok(/qbSalesTax: String\(profile\.qbSalesTax/.test(fn),
     'autopilot no longer sends the mechanic\'s QuickBooks setting with the email');
@@ -1452,4 +1453,48 @@ test('an offline store never calls the cloud', async () => {
 
   assert.equal(store.state.invoices.length, 1, 'the invoice still saves locally');
   assert.equal(store.state.cloudStatus, '', 'and nothing claims to have reached the cloud');
+});
+
+test('an invoice already in QuickBooks is never emailed as "import this CSV"', async () => {
+  const fn = await readFile(join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8');
+  const store = await readFile(join(here, 'store.js'), 'utf8');
+  const body = fn.slice(fn.indexOf('async function emailInvoice'), fn.indexOf('async function emailInvoice') + 6000);
+
+  // Importing the CSV after the invoice was created directly would put it in their books twice.
+  assert.ok(/const synced = body\.qbSynced === true/.test(body), 'the email no longer reads qbSynced');
+  assert.ok(body.includes('do not import it'), 'a synced invoice\'s email no longer says not to import');
+  assert.ok(/const advice = synced \? ""/.test(body), 'a synced invoice still gets import advice');
+  assert.ok(/qbSynced: inQuickBooks/.test(store), 'the app no longer tells the email the invoice is in QuickBooks');
+});
+
+test('QuickBooks: connected status, and sending needs a connection and a complete invoice', async () => {
+  const store = await import('./store.js');
+  const { state } = store;
+
+  state.qbConnections = {
+    a: { mechanic_id: 'a', company_name: 'Smith Diesel', needs_reconnect: false },
+    b: { mechanic_id: 'b', company_name: 'Old Co', needs_reconnect: true },
+  };
+  assert.equal(store.qbConnected('a'), true);
+  assert.equal(store.qbConnected('b'), false, 'a connection that needs reconnecting must not count');
+  assert.equal(store.qbConnected('nobody'), false);
+  assert.equal(store.qbConnectionFor('a').company_name, 'Smith Diesel');
+
+  // Not connected: refuses with a reason, and does not save or send anything.
+  const before = state.invoices.length;
+  state.draftProfileId = null;
+  const p = store.draftProfile();
+  delete state.qbConnections[p.id];
+  await store.sendToQuickBooks();
+  assert.equal(state.qbOk, false);
+  assert.match(state.qbMsg, /has not connected QuickBooks/);
+  assert.equal(state.invoices.length, before, 'refusing must not create an invoice');
+
+  // Connected but the invoice is incomplete: refuses, names what is missing.
+  state.qbConnections[p.id] = { mechanic_id: p.id, company_name: 'X', needs_reconnect: false };
+  state.draft.billTo = '';
+  await store.sendToQuickBooks();
+  assert.equal(state.qbOk, false);
+  assert.match(state.qbMsg, /^Fill in /);
+  state.qbConnections = {};
 });

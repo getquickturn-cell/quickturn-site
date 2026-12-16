@@ -9,7 +9,7 @@
  * then data that spans every mechanic, then the account itself.
  */
 
-import { computed, ref } from '../../vendor/vue.esm-browser.prod.js';
+import { computed, onMounted, ref, watch } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
 import { phoneClashes as findPhoneClashes, smsPhonesOf } from '../core.js';
 
@@ -86,7 +86,41 @@ export default {
       if (window.confirm(warning)) store.archiveProfile(p.id);
     }
 
+    // ---- QuickBooks ----
+    // Checked when Settings opens and again when you switch mechanic, so a mechanic who just
+    // finished connecting on their own phone shows as connected without a reload.
+    onMounted(() => store.loadQuickBooks());
+    watch(() => state.currentId, () => { state.qbLink = ''; });
+    const qb = computed(() => store.qbConnectionFor(profile.value.id));
+    const qbLinkHere = computed(() => state.qbLinkFor === profile.value.id ? state.qbLink : '');
+    const qbCopied = ref(false);
+
+    async function connectQuickBooks() {
+      qbCopied.value = false;
+      await store.makeQuickBooksLink(profile.value.id);
+    }
+
+    async function copyQbLink() {
+      try {
+        await navigator.clipboard.writeText(qbLinkHere.value);
+        qbCopied.value = true;
+      } catch (_) {
+        store.toast('Could not copy. Select the link and copy it by hand.');
+      }
+    }
+
+    function confirmQbDisconnect() {
+      const name = qb.value?.company_name || 'their QuickBooks';
+      if (window.confirm(`Disconnect ${profile.value.businessName} from ${name}?\n\n`
+        + 'New invoices stop going into QuickBooks. Invoices already there stay there. '
+        + 'They can connect again any time with a new link.')) {
+        store.disconnectQuickBooks(profile.value.id);
+      }
+    }
+
     return {
+      qb, qbLinkHere, qbCopied, connectQuickBooks, copyQbLink, confirmQbDisconnect,
+      refreshQuickBooks: store.loadQuickBooks,
       state, profile, smsMatches, phoneClashes, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
       mechanics, pickMechanic, addValue: ADD, settingsReady,
       touchSettings: store.touchSettings,
@@ -232,6 +266,61 @@ export default {
           <textarea v-model="profile.payInstructions" rows="2" @input="touch"
                     placeholder="Zelle to 555-0100, or check to Smith Diesel LLC."></textarea>
         </label>
+      </div>
+
+      <div class="card">
+        <h2>QuickBooks
+          <span v-if="state.qbEnv === 'sandbox'" class="scope">test mode</span>
+        </h2>
+
+        <p v-if="!state.signedIn" class="note warn">Sign in to connect QuickBooks.</p>
+        <p v-else-if="state.qbError" class="note warn">{{ state.qbError }}</p>
+        <p v-else-if="!state.qbLoaded" class="note">Checking QuickBooks…</p>
+
+        <template v-else-if="qb && !qb.needs_reconnect">
+          <p class="note ok">
+            Connected to <strong>{{ qb.company_name || 'their QuickBooks' }}</strong>.
+            When an invoice is sent to {{ profile.businessName }}, it is added to their
+            QuickBooks too, with the customer, line items and sales tax.
+          </p>
+          <div class="row wrap">
+            <button class="btn" :disabled="state.qbBusy === 'disconnect'" @click="confirmQbDisconnect">
+              {{ state.qbBusy === 'disconnect' ? 'Disconnecting…' : 'Disconnect QuickBooks' }}
+            </button>
+          </div>
+        </template>
+
+        <template v-else>
+          <p v-if="qb && qb.needs_reconnect" class="note warn">
+            The connection to {{ qb.company_name || 'their QuickBooks' }} stopped working (it was
+            revoked or expired). Invoices are not going into QuickBooks until they connect again.
+          </p>
+          <p v-else class="note">
+            Connect {{ profile.businessName }}'s QuickBooks Online and every invoice sent to them
+            goes straight into their books. No CSV to import, and it works with sales tax on.
+          </p>
+
+          <div class="row wrap">
+            <button class="btn qb-connect" :disabled="state.qbBusy === 'link'" @click="connectQuickBooks">
+              {{ state.qbBusy === 'link' ? 'Making the link…' : 'Connect to QuickBooks' }}
+            </button>
+            <button class="btn link" @click="refreshQuickBooks">Check again</button>
+          </div>
+
+          <div v-if="qbLinkHere" class="qb-link-box">
+            <p class="note">
+              The mechanic has to sign in to <strong>their own</strong> QuickBooks. If they are
+              with you, open the link and hand them the screen. Otherwise copy it and email it to
+              them (not by text: our texting registration does not allow links). It works once,
+              for 7 days.
+            </p>
+            <div class="row wrap">
+              <a class="btn primary" :href="qbLinkHere" target="_blank" rel="noopener">Open the sign-in</a>
+              <button class="btn" @click="copyQbLink">{{ qbCopied ? 'Copied' : 'Copy link' }}</button>
+            </div>
+            <p class="note">When they have clicked Connect, press <strong>Check again</strong>.</p>
+          </div>
+        </template>
       </div>
 
       <div class="card">

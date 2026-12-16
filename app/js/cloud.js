@@ -572,3 +572,48 @@ export async function sendInvoiceImage({ to, png, text, invoiceId, mechanicId })
   const { ok, data } = await callFunction({ action: 'send', to, png, text, invoiceId, mechanicId });
   return ok ? { ok: true } : { ok: false, error: data.error || 'Could not send the text.' };
 }
+
+// ---------------------------------------------------------------------------
+// QuickBooks Online (supabase/functions/quickbooks)
+// ---------------------------------------------------------------------------
+//
+// The mechanic's QuickBooks tokens never come to the browser. Everything here asks the function,
+// which keeps them server-side, and every call carries the team login like the others do.
+
+async function callQuickBooks(payload) {
+  const token = await validToken();
+  if (!token) return { ok: false, status: 0, data: { error: 'Sign in first.' } };
+  try {
+    const r = await fetch(BASE + '/functions/v1/quickbooks', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, apikey: ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (err) {
+    console.warn('QuickBooks call failed', err);
+    return { ok: false, status: 0, data: { error: 'Could not reach QuickBooks. Check your connection and try again.' } };
+  }
+}
+
+/** Which mechanics have connected QuickBooks, and whether the test (sandbox) or live keys are in use. */
+export const qbStatus = () => callQuickBooks({ action: 'status' });
+/** A one-time link (valid 7 days) that takes the mechanic to Intuit's sign-in to connect. */
+export const qbLink = (mechanicId) => callQuickBooks({ action: 'link', mechanicId });
+/** Revoke QuickTurn's access at Intuit and forget the connection. */
+export const qbDisconnect = (mechanicId) => callQuickBooks({ action: 'disconnect', mechanicId });
+/** Create the invoice in the mechanic's QuickBooks, or update it if it is already there. */
+export const qbSendInvoice = (invoiceId) => callQuickBooks({ action: 'invoice', invoiceId });
+
+/** Whether this invoice is already in QuickBooks, and as what. Null when not, or on any failure. */
+export async function qbSyncFor(invoiceId) {
+  try {
+    const rows = await rest(`qbo_invoice_sync?invoice_id=eq.${encodeURIComponent(invoiceId)}`
+      + '&select=invoice_id,qbo_doc,qbo_total,our_total,synced_at');
+    return (rows && rows[0]) || null;
+  } catch (err) {
+    console.warn('Could not read the QuickBooks sync record', err);
+    return null;
+  }
+}

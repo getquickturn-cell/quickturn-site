@@ -55,6 +55,24 @@ export const state = reactive({
   draftMessageIds: [],
 
   /**
+   * QuickBooks Online connections, keyed by mechanic id, as the quickbooks function reports them.
+   * Loaded when Settings or an invoice opens, not at boot: most of the day nobody needs it.
+   */
+  qbConnections: {},
+  qbEnv: '',
+  qbLoaded: false,
+  qbError: '',
+  /** The connect link just made, and for whom. Shown once, never stored. */
+  qbLink: '',
+  qbLinkFor: '',
+  qbBusy: '',
+  /** Outcome of the last "Send to QuickBooks", shown under the review buttons. */
+  qbMsg: '',
+  qbOk: null,
+  /** invoice id -> what it is in QuickBooks (qbo_invoice_sync row). */
+  qbSync: {},
+
+  /**
    * What the review screen's message box holds, when somebody has typed in it.
    *
    * Empty means "show the generated ask", so the box follows the job until the moment it is
@@ -785,6 +803,8 @@ export function startNew() {
   state.askText = '';
   state.sendStatus = '';
   state.sendOk = null;
+  state.qbMsg = '';
+  state.qbOk = null;
   state.view = 'review';
   persist();
 }
@@ -818,6 +838,8 @@ export function openInvoice(id) {
   state.photos = [];
   state.sendStatus = '';
   state.sendOk = null;
+  state.qbMsg = '';
+  state.qbOk = null;
   state.view = 'review';
   persist();
 }
@@ -1086,6 +1108,8 @@ export async function draftWithAI(notes = '') {
   state.busy = 'draft';
   state.sendStatus = '';
   state.sendOk = null;
+  state.qbMsg = '';
+  state.qbOk = null;
   try {
     const result = await cloud.draft({
       notes, images: state.photos, messageIds: state.draftMessageIds,
@@ -1183,6 +1207,8 @@ export async function draftFromSelected() {
   state.aiDraft = null;
   state.sendStatus = '';
   state.sendOk = null;
+  state.qbMsg = '';
+  state.qbOk = null;
   await draftWithAI('');
 }
 
@@ -1494,9 +1520,24 @@ export async function textInvoiceToMechanic(renderPng) {
     toast('Invoice texted');
     recordCorrections(inv, p);
 
+    // Sending to the mechanic is the approval. If they have connected QuickBooks, the invoice
+    // goes straight into it now -- that is what the connect page promised them. Before the email,
+    // so the email can tell them not to import the CSV as well, which would make a duplicate.
+    let qbNote = '';
+    let inQuickBooks = false;
+    if (qbConnected(p.id)) {
+      const r = await pushToQuickBooks(p, inv);
+      inQuickBooks = r.ok;
+      qbNote = r.ok
+        ? ` Added to QuickBooks as invoice #${r.data.docNumber}.`
+          + (r.data.totalsMatch ? '' : ` QuickBooks totals ${money(r.data.qboTotal)}, not ${money(r.data.ourTotal)}: check it there.`)
+        : ` Not added to QuickBooks: ${r.error}`;
+    }
+
     // The image is forwarded to the customer; the CSV is for the mechanic's own books. Emailed
     // after the text rather than with it, so one failing says so without hiding the other.
-    await emailCsvAndPdf(p, inv, png, to);
+    await emailCsvAndPdf(p, inv, png, to, inQuickBooks);
+    if (qbNote) state.sendStatus += qbNote;
   } catch (err) {
     console.error(err);
     state.sendOk = false;
@@ -1534,7 +1575,7 @@ export function downloadInvoiceImage(renderPng) {
  * Reports its own outcome into sendStatus rather than throwing: the invoice has already reached
  * the mechanic by text at this point, and "it all failed" would be the wrong thing to say.
  */
-async function emailCsvAndPdf(p, inv, png, textedTo) {
+async function emailCsvAndPdf(p, inv, png, textedTo, inQuickBooks = false) {
   if (!String(p.email || '').trim()) {
     state.sendOk = false;
     state.sendStatus = `Invoice texted to ${textedTo}, but there is no email on file, so the `
@@ -1553,7 +1594,12 @@ async function emailCsvAndPdf(p, inv, png, textedTo) {
     // Decides whether the email tells them to import the CSV or to enter it from the PDF.
     // Blank for anyone set up before this field existed, which the function reads as unknown
     // and answers cautiously.
-    qbSalesTax: p.qbSalesTax || '',
+    // Blanked once the invoice is already in their QuickBooks, so an older draft-invoice that
+    // does not know qbSynced falls back to its cautious wording instead of "import straight
+    // into QuickBooks", which would make a duplicate.
+    qbSalesTax: inQuickBooks ? '' : (p.qbSalesTax || ''),
+    // Already created in their QuickBooks directly: the email must not tell them to import it.
+    qbSynced: inQuickBooks,
   });
 
   if (!result.ok) {
@@ -1640,4 +1686,122 @@ export async function boot() {
 
     if (pendingRetry) guard('push', () => cloud.saveAll(state.profiles, state.invoices));
   }, 60000);
+}
+
+// ---------------------------------------------------------------------------
+// QuickBooks Online
+// ---------------------------------------------------------------------------
+
+/** Ask which mechanics have QuickBooks connected. Quietly does nothing when signed out. */
+export async function loadQuickBooks() {
+  if (!state.signedIn) return;
+  const { ok, data } = await cloud.qbStatus();
+  state.qbLoaded = true;
+  if (!ok) { state.qbError = data.error || 'Could not check QuickBooks.'; return; }
+  const byMechanic = {};
+  for (const c of data.connections || []) byMechanic[c.mechanic_id] = c;
+  state.qbConnections = byMechanic;
+  state.qbEnv = data.env || '';
+  state.qbError = '';
+}
+
+export const qbConnectionFor = (mechanicId) => state.qbConnections[mechanicId] || null;
+
+/** Connected and usable: a connection that needs reconnecting does not count. */
+export function qbConnected(mechanicId) {
+  const c = qbConnectionFor(mechanicId);
+  return !!c && !c.needs_reconnect;
+}
+
+/** Make a one-time connect link for this mechanic. */
+export async function makeQuickBooksLink(mechanicId) {
+  state.qbBusy = 'link';
+  state.qbLink = '';
+  try {
+    const { ok, data } = await cloud.qbLink(mechanicId);
+    if (!ok || !data.url) { toast(data.error || 'Could not make a QuickBooks link'); return ''; }
+    state.qbLink = data.url;
+    state.qbLinkFor = mechanicId;
+    return data.url;
+  } finally {
+    state.qbBusy = '';
+  }
+}
+
+export async function disconnectQuickBooks(mechanicId) {
+  state.qbBusy = 'disconnect';
+  try {
+    const { ok, data } = await cloud.qbDisconnect(mechanicId);
+    if (!ok) { toast(data.error || 'Could not disconnect QuickBooks'); return; }
+    state.qbLink = '';
+    toast('QuickBooks disconnected');
+    await loadQuickBooks();
+  } finally {
+    state.qbBusy = '';
+  }
+}
+
+/** Load what this invoice already is in QuickBooks, for the line under the review buttons. */
+export async function loadQbSync(invoiceId) {
+  if (!invoiceId || !state.signedIn) return;
+  const row = await cloud.qbSyncFor(invoiceId);
+  if (row) state.qbSync[invoiceId] = row;
+}
+
+/**
+ * Create (or update) one invoice in the mechanic's QuickBooks.
+ *
+ * Saves the cloud copy first and waits for it: the function prices the invoice from the database,
+ * not from this screen, and saveInvoice() only queues its upload.
+ */
+async function pushToQuickBooks(p, inv) {
+  try {
+    await cloud.saveInvoice(inv, p);
+    const { ok, data } = await cloud.qbSendInvoice(inv.id);
+    if (!ok) {
+      if (data.reconnect) loadQuickBooks();
+      return { ok: false, error: data.error || 'QuickBooks did not accept it.' };
+    }
+    state.qbSync[inv.id] = {
+      invoice_id: inv.id, qbo_doc: data.docNumber, qbo_total: data.qboTotal,
+      our_total: data.ourTotal, synced_at: new Date().toISOString(),
+    };
+    return { ok: true, data };
+  } catch (err) {
+    console.error(err);
+    return { ok: false, error: 'Could not reach QuickBooks. Check your connection and try again.' };
+  }
+}
+
+/** The "Send to QuickBooks" button on the review screen. */
+export async function sendToQuickBooks() {
+  const p = draftProfile();
+  if (!qbConnected(p.id)) {
+    state.qbOk = false;
+    state.qbMsg = `${p.businessName} has not connected QuickBooks yet. Connect it in Settings.`;
+    return;
+  }
+  const blockers = missing();
+  if (blockers.length) {
+    state.qbOk = false;
+    state.qbMsg = 'Fill in ' + blockers.join(', ') + ' before sending to QuickBooks.';
+    return;
+  }
+
+  const inv = saveInvoice();
+  state.qbBusy = 'send';
+  state.qbOk = null;
+  state.qbMsg = 'Sending to QuickBooks…';
+  try {
+    const r = await pushToQuickBooks(p, inv);
+    if (!r.ok) { state.qbOk = false; state.qbMsg = r.error; return; }
+    const d = r.data;
+    const company = qbConnectionFor(p.id)?.company_name || 'QuickBooks';
+    state.qbOk = !!d.totalsMatch;
+    state.qbMsg = (d.updated ? 'Updated' : 'Added') + ` in ${company} as invoice #${d.docNumber}, ${money(d.qboTotal)}.`
+      + (d.totalsMatch ? '' : ` QuickTurn says ${money(d.ourTotal)}, so check the tax in QuickBooks.`);
+    toast(d.updated ? 'Updated in QuickBooks' : 'Added to QuickBooks');
+  } finally {
+    state.qbBusy = '';
+  }
 }
