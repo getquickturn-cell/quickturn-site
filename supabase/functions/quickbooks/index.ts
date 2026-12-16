@@ -120,6 +120,8 @@ async function tokenRequest(env: string, form: Record<string, string>) {
 const expiresAt = (seconds: number) => new Date(Date.now() + (Number(seconds) || 3600) * 1000).toISOString();
 
 class ReconnectNeeded extends Error {}
+// Something on the invoice itself needs fixing before QuickBooks will take it (not a server fault).
+class NeedsFix extends Error {}
 
 // A connection with a valid access token, refreshed only when it is about to expire.
 async function liveConnection(mechanicId: string) {
@@ -179,7 +181,7 @@ const esc = (s: string) => String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'")
 
 async function findOrCreateCustomer(c: Record<string, string>, job: Record<string, unknown>) {
   const name = String(job.billTo ?? "").trim().slice(0, 100);
-  if (!name) throw new Error("This invoice has no customer name, which QuickBooks requires.");
+  if (!name) throw new NeedsFix("This invoice has no customer name, which QuickBooks requires.");
   const found = await query(c, `select Id, DisplayName from Customer where DisplayName = '${esc(name)}'`);
   const hit = found?.QueryResponse?.Customer?.[0];
   if (hit) return hit.Id;
@@ -210,14 +212,14 @@ async function itemFor(c: Record<string, string>, kind: string, cache: Map<strin
 
 async function pushInvoice(invoiceId: string) {
   const inv = (await dbGet(`invoices?id=eq.${encodeURIComponent(invoiceId)}&select=*`))[0];
-  if (!inv) throw new Error("Invoice not found.");
+  if (!inv) throw new NeedsFix("Invoice not found.");
   const mech = (await dbGet(`mechanics?id=eq.${encodeURIComponent(inv.mechanic_id)}&select=id,data`))[0];
-  if (!mech) throw new Error("This invoice's mechanic profile is missing.");
+  if (!mech) throw new NeedsFix("This invoice's mechanic profile is missing.");
   const c = await liveConnection(mech.id);
   const job = inv.data?.job ?? inv.data ?? {};
   const p = mech.data ?? {};
   const totals = calc(p, job);
-  if (!totals.lines.length) throw new Error("This invoice has no line items.");
+  if (!totals.lines.length) throw new NeedsFix("This invoice has no line items.");
 
   const prefs = await qbo(c, "GET", "preferences");
   const usesSalesTax = !!prefs?.Preferences?.TaxPrefs?.UsingSalesTax;
@@ -378,6 +380,7 @@ Deno.serve(async (req) => {
         return json({ ok: true, ...(await pushInvoice(String(body.invoiceId ?? ""))) });
       } catch (e) {
         if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
+        if (e instanceof NeedsFix) return json({ error: e.message }, 422);
         throw e;
       }
     }
