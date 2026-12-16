@@ -241,6 +241,17 @@ async function pushInvoice(invoiceId: string) {
       },
     });
   }
+  // Sales tax switched OFF in this QuickBooks: QuickBooks adds no tax of its own, so the tax
+  // QuickTurn charged goes in as its own line -- the same as the CSV export -- or the books
+  // would understate every invoice with a taxable part on it.
+  if (!usesSalesTax && totals.tax > 0) {
+    Line.push({
+      DetailType: "SalesItemLineDetail",
+      Amount: totals.tax,
+      Description: `Sales tax on parts (${num(p.partsTax)}%)`,
+      SalesItemLineDetail: { ItemRef: { value: await itemFor(c, "Sales Tax", cache) }, Qty: 1, UnitPrice: totals.tax },
+    });
+  }
   const memo = [job.po ? `PO ${job.po}` : "", job.unit ? `Unit ${job.unit}` : "", job.vehicle ? String(job.vehicle) : "", job.work ? String(job.work) : ""]
     .filter(Boolean).join(" · ").slice(0, 1000);
   const body: Record<string, unknown> = {
@@ -269,6 +280,7 @@ async function pushInvoice(invoiceId: string) {
   return {
     qboId: q.Id, docNumber: q.DocNumber, qboTotal: q.TotalAmt, ourTotal: totals.total,
     totalsMatch: Math.abs(Number(q.TotalAmt) - totals.total) < 0.01, updated: !!prior,
+    qboSalesTaxOn: usesSalesTax, qboTax: q.TxnTaxDetail?.TotalTax ?? 0, ourTax: totals.tax,
   };
 }
 
