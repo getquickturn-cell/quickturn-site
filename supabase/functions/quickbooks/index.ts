@@ -385,6 +385,30 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Read-only: what QuickBooks holds for one invoice next to what QuickTurn worked out, plus the
+    // company's tax setup. For checking a sync by eye; changes nothing on either side.
+    if (body.action === "inspect") {
+      try {
+        const invoiceId = String(body.invoiceId ?? "");
+        const inv = (await dbGet(`invoices?id=eq.${encodeURIComponent(invoiceId)}&select=*`))[0];
+        if (!inv) throw new NeedsFix("Invoice not found.");
+        const mech = (await dbGet(`mechanics?id=eq.${encodeURIComponent(inv.mechanic_id)}&select=id,data`))[0];
+        const c = await liveConnection(inv.mechanic_id);
+        const sync = (await dbGet(`qbo_invoice_sync?invoice_id=eq.${encodeURIComponent(invoiceId)}&select=*`))[0];
+        const job = inv.data?.job ?? inv.data ?? {};
+        const ours = calc(mech?.data ?? {}, job);
+        const prefs = await qbo(c, "GET", "preferences");
+        const codes = (await query(c, "select * from TaxCode"))?.QueryResponse?.TaxCode ?? [];
+        const rates = (await query(c, "select * from TaxRate"))?.QueryResponse?.TaxRate ?? [];
+        const theirs = sync?.qbo_id ? (await qbo(c, "GET", `invoice/${sync.qbo_id}`)).Invoice : null;
+        return json({ ok: true, taxPrefs: prefs?.Preferences?.TaxPrefs, partsTax: mech?.data?.partsTax, ours, theirs, codes, rates });
+      } catch (e) {
+        if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
+        if (e instanceof NeedsFix) return json({ error: e.message }, 422);
+        throw e;
+      }
+    }
+
     if (body.action === "disconnect") {
       const mechanicId = String(body.mechanicId ?? "");
       const c = (await dbGet(`qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}&select=*`))[0];
