@@ -91,6 +91,12 @@ export default {
     // finished connecting on their own phone shows as connected without a reload.
     onMounted(() => store.loadQuickBooks());
     watch(() => state.currentId, () => { state.qbLink = ''; });
+    // Once connected, look up their QuickBooks numbering so a clash is caught before it happens.
+    watch(() => [profile.value.id, store.qbConnected(profile.value.id)],
+      ([id, on]) => { if (on) store.loadQbNumbers(id); }, { immediate: true });
+    const qbNumbers = computed(() => state.qbNumbers[profile.value.id] || null);
+    const qbNext = computed(() => store.nextNumberFor(profile.value));
+    const qbClash = computed(() => !!qbNumbers.value && qbNumbers.value.highest >= qbNext.value);
     const qb = computed(() => store.qbConnectionFor(profile.value.id));
     const qbLinkHere = computed(() => state.qbLinkFor === profile.value.id ? state.qbLink : '');
     const qbCopied = ref(false);
@@ -119,6 +125,8 @@ export default {
     }
 
     return {
+      qbNumbers, qbNext, qbClash,
+      continueQbNumbering: () => store.continueQuickBooksNumbering(profile.value),
       qb, qbLinkHere, qbCopied, connectQuickBooks, copyQbLink, confirmQbDisconnect,
       refreshQuickBooks: store.loadQuickBooks,
       state, profile, smsMatches, phoneClashes, invoiceCount, onRestore, confirmArchive, archivedMechanics, tab,
@@ -283,7 +291,20 @@ export default {
             When an invoice is sent to {{ profile.businessName }}, it is added to their
             QuickBooks too, with the customer, line items and sales tax.
           </p>
+          <p v-if="qbClash" class="note warn">
+            Their QuickBooks already has invoices up to <strong>#{{ qbNumbers.highest }}</strong>,
+            and QuickTurn's next invoice is #{{ qbNext }}. That number may already be one of theirs,
+            and QuickBooks won't take a second invoice with the same number. Carry on from their
+            numbering so every invoice stays unique.
+          </p>
+          <p v-else-if="qbNumbers && qbNumbers.count" class="note">
+            Invoice numbers are fine: their QuickBooks goes up to #{{ qbNumbers.highest }}, and
+            QuickTurn's next is #{{ qbNext }}.
+          </p>
           <div class="row wrap">
+            <button v-if="qbClash" class="btn primary" @click="continueQbNumbering">
+              Start QuickTurn at #{{ qbNumbers.highest + 1 }}
+            </button>
             <button class="btn" :disabled="state.qbBusy === 'disconnect'" @click="confirmQbDisconnect">
               {{ state.qbBusy === 'disconnect' ? 'Disconnecting…' : 'Disconnect QuickBooks' }}
             </button>

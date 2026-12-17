@@ -269,6 +269,24 @@ async function termsFor(c: Record<string, string>, terms: unknown, days: number 
   return hit ? String(hit.Id) : null;
 }
 
+// The highest plain-number invoice number already in their QuickBooks, so QuickTurn can carry on
+// after it instead of reusing numbers they have already given customers. Pages through up to
+// 5,000 invoices; numbers like "INV-12" or "2024-031" are not plain numbers and are skipped.
+async function highestInvoiceNumber(c: Record<string, string>) {
+  let highest = 0;
+  let count = 0;
+  for (let start = 1; start <= 5000; start += 1000) {
+    const page = (await query(c, `select DocNumber from Invoice STARTPOSITION ${start} MAXRESULTS 1000`))?.QueryResponse?.Invoice ?? [];
+    for (const i of page) {
+      count++;
+      const n = /^\d{1,9}$/.test(String(i.DocNumber ?? "").trim()) ? Number(i.DocNumber) : 0;
+      if (n > highest) highest = n;
+    }
+    if (page.length < 1000) break;
+  }
+  return { highest, count };
+}
+
 async function pushInvoice(invoiceId: string) {
   const inv = (await dbGet(`invoices?id=eq.${encodeURIComponent(invoiceId)}&select=*`))[0];
   if (!inv) throw new NeedsFix("Invoice not found.");
@@ -362,6 +380,18 @@ async function pushInvoice(invoiceId: string) {
     const cur = await qbo(c, "GET", `invoice/${prior.qbo_id}`);
     saved = await qbo(c, "POST", "invoice", { ...body, Id: prior.qbo_id, SyncToken: cur.Invoice.SyncToken, sparse: false });
   } else {
+    // Never create a second invoice under a number their QuickBooks already uses: the customer
+    // has one invoice #1005 from them already, and two in the books is how payments get applied
+    // to the wrong one. The fix is the number in QuickTurn, so say exactly which one clashes.
+    if (body.DocNumber) {
+      const clash = (await query(c, `select Id, DocNumber, TotalAmt, CustomerRef, TxnDate from Invoice where DocNumber = '${esc(String(body.DocNumber))}'`))
+        ?.QueryResponse?.Invoice?.[0];
+      if (clash) {
+        throw new NeedsFix(`QuickBooks already has an invoice #${clash.DocNumber} (${clash.CustomerRef?.name ?? "another customer"}, `
+          + `$${Number(clash.TotalAmt).toFixed(2)}, ${clash.TxnDate}). Nothing was added. Give this invoice a number QuickBooks `
+          + `has not used, and set "Next invoice number" in Settings above their highest so it doesn't happen again.`);
+      }
+    }
     saved = await qbo(c, "POST", "invoice", body);
   }
   const q = saved.Invoice;
@@ -457,6 +487,18 @@ Deno.serve(async (req) => {
     if (body.action === "invoice") {
       try {
         return json({ ok: true, ...(await pushInvoice(String(body.invoiceId ?? ""))) });
+      } catch (e) {
+        if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
+        if (e instanceof NeedsFix) return json({ error: e.message }, 422);
+        throw e;
+      }
+    }
+
+    // Read-only: the highest invoice number already in this mechanic's QuickBooks.
+    if (body.action === "numbers") {
+      try {
+        const c = await liveConnection(String(body.mechanicId ?? ""));
+        return json({ ok: true, ...(await highestInvoiceNumber(c)) });
       } catch (e) {
         if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
         if (e instanceof NeedsFix) return json({ error: e.message }, 422);

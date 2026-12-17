@@ -1498,3 +1498,29 @@ test('QuickBooks: connected status, and sending needs a connection and a complet
   assert.match(state.qbMsg, /^Fill in /);
   state.qbConnections = {};
 });
+
+test('QuickBooks numbering: carry on above their highest, never move the counter down', async () => {
+  const store = await import('./store.js');
+  const { state } = store;
+  state.draftProfileId = null;
+  const p = store.draftProfile();
+  const start = store.nextNumberFor(p);
+
+  // Their QuickBooks is below QuickTurn's counter: nothing changes.
+  state.qbNumbers[p.id] = { highest: start - 5, count: 3 };
+  store.continueQuickBooksNumbering(p);
+  assert.equal(store.nextNumberFor(p), start);
+
+  // Their QuickBooks is ahead: QuickTurn continues after it.
+  state.qbNumbers[p.id] = { highest: start + 500, count: 40 };
+  store.continueQuickBooksNumbering(p);
+  assert.equal(store.nextNumberFor(p), start + 501);
+  delete state.qbNumbers[p.id];
+});
+
+test('QuickBooks sync refuses to create a second invoice under a number they already use', async () => {
+  const fn = await readFile(join(here, '..', '..', 'supabase', 'functions', 'quickbooks', 'index.ts'), 'utf8');
+  const create = fn.slice(fn.indexOf('// Never create a second invoice'), fn.indexOf('saved = await qbo(c, "POST", "invoice", body);\n  }'));
+  assert.ok(/where DocNumber = /.test(create), 'the create path no longer checks for an existing invoice number');
+  assert.ok(/throw new NeedsFix/.test(create), 'a clash no longer stops the create');
+});

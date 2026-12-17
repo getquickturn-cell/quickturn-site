@@ -71,6 +71,8 @@ export const state = reactive({
   qbOk: null,
   /** invoice id -> what it is in QuickBooks (qbo_invoice_sync row). */
   qbSync: {},
+  /** mechanic id -> { highest, count }: the invoice numbers already used in their QuickBooks. */
+  qbNumbers: {},
 
   /**
    * What the review screen's message box holds, when somebody has typed in it.
@@ -1804,4 +1806,29 @@ export async function sendToQuickBooks() {
   } finally {
     state.qbBusy = '';
   }
+}
+
+/** Read the highest invoice number in this mechanic's QuickBooks, for the duplicate-number check. */
+export async function loadQbNumbers(mechanicId) {
+  if (!state.signedIn || !qbConnected(mechanicId)) return;
+  const { ok, data } = await cloud.qbNumbers(mechanicId);
+  if (ok) state.qbNumbers[mechanicId] = { highest: num(data.highest), count: num(data.count) };
+}
+
+/** The next number QuickTurn will give this mechanic's invoices (same rule as nextNumber()). */
+export function nextNumberFor(p) {
+  const used = state.invoices.filter((i) => i.profileId === p.id).map((i) => num(i.number));
+  return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), 0) || 1001;
+}
+
+/**
+ * Carry on from their QuickBooks numbering, so QuickTurn never hands a customer an invoice number
+ * that is already in the mechanic's books. Only ever moves the counter up.
+ */
+export function continueQuickBooksNumbering(p) {
+  const highest = state.qbNumbers[p.id]?.highest || 0;
+  if (highest + 1 <= nextNumberFor(p)) return;
+  p.nextNumber = highest + 1;
+  touchProfile();
+  toast(`Next QuickTurn invoice will be #${highest + 1}`);
 }

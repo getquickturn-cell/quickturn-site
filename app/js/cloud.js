@@ -606,6 +606,9 @@ export const qbDisconnect = (mechanicId) => callQuickBooks({ action: 'disconnect
 /** Create the invoice in the mechanic's QuickBooks, or update it if it is already there. */
 export const qbSendInvoice = (invoiceId) => callQuickBooks({ action: 'invoice', invoiceId });
 
+/** The highest plain invoice number already in this mechanic's QuickBooks (read-only). */
+export const qbNumbers = (mechanicId) => callQuickBooks({ action: 'numbers', mechanicId });
+
 /** Whether this invoice is already in QuickBooks, and as what. Null when not, or on any failure. */
 export async function qbSyncFor(invoiceId) {
   try {
