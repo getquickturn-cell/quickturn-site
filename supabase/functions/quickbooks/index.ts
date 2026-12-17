@@ -210,6 +210,65 @@ async function itemFor(c: Record<string, string>, kind: string, cache: Map<strin
   return id;
 }
 
+// The tax code to put on the invoice, so QuickBooks shows the mechanic's own rate, not just the
+// right dollars under someone else's label.
+//   1. A code in their QuickBooks whose rates add up to exactly the mechanic's rate.
+//   2. Otherwise, with sales tax they manage themselves: create one ("Sales tax 7.25% (QuickTurn)"),
+//      filed under the agency their default tax code reports to -- their state, for nearly every
+//      mechanic -- or their only agency.
+//   3. Automated sales tax (Intuit manages the codes; ours cannot be created there): their default
+//      code, with QuickTurn's amount as the override, and a note that the label may not match.
+async function taxCodeFor(c: Record<string, string>, rate: number, taxPrefs: Record<string, any>) {
+  const rates = (await query(c, "select * from TaxRate where Active = true"))?.QueryResponse?.TaxRate ?? [];
+  const codes = (await query(c, "select * from TaxCode where Active = true"))?.QueryResponse?.TaxCode ?? [];
+  const rateOf = new Map(rates.map((r: Record<string, any>) => [String(r.Id), Number(r.RateValue)]));
+  const usable = codes.filter((t: Record<string, any>) => t.Taxable && /^\d+$/.test(String(t.Id)));
+  const total = (t: Record<string, any>) => (t.SalesTaxRateList?.TaxRateDetail ?? [])
+    .reduce((sum: number, d: Record<string, any>) => sum + (rateOf.get(String(d.TaxRateRef?.value)) ?? NaN), 0);
+
+  const exact = usable.find((t: Record<string, any>) => Math.abs(total(t) - rate) < 0.0001);
+  if (exact) return { id: String(exact.Id), note: "" };
+
+  const defaultId = String(taxPrefs?.TaxGroupCodeRef?.value ?? "");
+  const fallback = usable.find((t: Record<string, any>) => String(t.Id) === defaultId) ?? usable[0];
+
+  if (taxPrefs?.PartnerTaxEnabled) {
+    return fallback
+      ? { id: String(fallback.Id), note: `QuickBooks' automated sales tax has no ${rate}% rate, so the tax amount is QuickTurn's but its label in QuickBooks may show a different rate.` }
+      : null;
+  }
+
+  const defaultRate = fallback?.SalesTaxRateList?.TaxRateDetail?.[0]?.TaxRateRef?.value;
+  let agency = rates.find((r: Record<string, any>) => String(r.Id) === String(defaultRate))?.AgencyRef?.value;
+  if (!agency) {
+    const agencies = (await query(c, "select * from TaxAgency"))?.QueryResponse?.TaxAgency ?? [];
+    agency = agencies[0]?.Id ?? (await qbo(c, "POST", "taxagency", { DisplayName: "Sales tax" })).TaxAgency.Id;
+  }
+  const name = `Sales tax ${rate}% (QuickTurn)`;
+  const made = await qbo(c, "POST", "taxservice/taxcode", {
+    TaxCode: name,
+    TaxRateDetails: [{ TaxRateName: name, RateValue: String(rate), TaxAgencyId: String(agency), TaxApplicableOn: "Sales" }],
+  });
+  return { id: String(made.TaxCodeId), note: `Added a ${rate}% sales tax rate to their QuickBooks to match QuickTurn.` };
+}
+
+// Days until due from the mechanic's free-text terms ("Due on receipt", "Net 30", "15 days").
+// Null when the words give no number, so QuickBooks' own default stands rather than a guess.
+export function dueDays(terms: unknown): number | null {
+  const t = String(terms ?? "").toLowerCase().trim();
+  if (!t || /receipt|upon|immediate|\bcod\b|on completion/.test(t)) return 0;
+  const m = t.match(/(\d{1,3})/);
+  return m ? Number(m[1]) : null;
+}
+
+async function termsFor(c: Record<string, string>, terms: unknown, days: number | null) {
+  const list = (await query(c, "select * from Term where Active = true"))?.QueryResponse?.Term ?? [];
+  const want = String(terms ?? "").trim().toLowerCase();
+  const hit = list.find((t: Record<string, any>) => String(t.Name ?? "").trim().toLowerCase() === want)
+    ?? (days === null ? undefined : list.find((t: Record<string, any>) => Number(t.DueDays) === days));
+  return hit ? String(hit.Id) : null;
+}
+
 async function pushInvoice(invoiceId: string) {
   const inv = (await dbGet(`invoices?id=eq.${encodeURIComponent(invoiceId)}&select=*`))[0];
   if (!inv) throw new NeedsFix("Invoice not found.");
@@ -239,7 +298,9 @@ async function pushInvoice(invoiceId: string) {
         // Only parts are taxable in QuickTurn. QuickBooks' own sales tax engine works out the
         // rate from the customer's address, so the total can differ a little from ours -- the
         // difference is recorded below rather than hidden.
-        ...(usesSalesTax ? { TaxCodeRef: { value: l.taxable ? "TAX" : "NON" } } : {}),
+        // With no tax to charge (rate 0%), nothing is marked taxable, or automated sales tax
+        // would add its own on top.
+        ...(usesSalesTax ? { TaxCodeRef: { value: l.taxable && totals.tax > 0 ? "TAX" : "NON" } } : {}),
       },
     });
   }
@@ -261,17 +322,33 @@ async function pushInvoice(invoiceId: string) {
   // given. With no usable tax code in this company, QuickBooks' own figure stands and the
   // difference is reported back (totalsMatch false) rather than hidden.
   let txnTax: Record<string, unknown> | null = null;
+  let taxNote = "";
   if (usesSalesTax && totals.tax > 0) {
-    const codes = (await query(c, "select Id, Name, Taxable from TaxCode where Active = true"))?.QueryResponse?.TaxCode ?? [];
-    const code = codes.find((t: Record<string, unknown>) => t.Taxable && /^\d+$/.test(String(t.Id)));
-    if (code) txnTax = { TxnTaxCodeRef: { value: code.Id }, TotalTax: totals.tax };
+    const code = await taxCodeFor(c, num(p.partsTax), prefs?.Preferences?.TaxPrefs ?? {});
+    if (code) {
+      txnTax = { TxnTaxCodeRef: { value: code.id }, TotalTax: totals.tax };
+      taxNote = code.note;
+    }
+  }
+
+  // Terms and due date as the mechanic set them in QuickTurn, not QuickBooks' company default.
+  const txnDate = job.date ? String(job.date).slice(0, 10) : "";
+  const days = dueDays(p.terms || "Due on receipt");
+  const termId = await termsFor(c, p.terms || "Due on receipt", days);
+  let dueDate = "";
+  if (txnDate && days !== null) {
+    const d = new Date(txnDate + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() + days);
+    dueDate = d.toISOString().slice(0, 10);
   }
   const memo = [job.po ? `PO ${job.po}` : "", job.unit ? `Unit ${job.unit}` : "", job.vehicle ? String(job.vehicle) : "", job.work ? String(job.work) : ""]
     .filter(Boolean).join(" · ").slice(0, 1000);
   const body: Record<string, unknown> = {
     CustomerRef: { value: customerId },
     Line,
-    ...(job.date ? { TxnDate: String(job.date).slice(0, 10) } : {}),
+    ...(txnDate ? { TxnDate: txnDate } : {}),
+    ...(termId ? { SalesTermRef: { value: termId } } : {}),
+    ...(dueDate ? { DueDate: dueDate } : {}),
     ...(inv.number ? { DocNumber: String(inv.number).slice(0, 21) } : {}),
     ...(memo ? { CustomerMemo: { value: memo } } : {}),
     PrivateNote: `Created by QuickTurn (invoice ${inv.id})`,
@@ -296,6 +373,8 @@ async function pushInvoice(invoiceId: string) {
     qboId: q.Id, docNumber: q.DocNumber, qboTotal: q.TotalAmt, ourTotal: totals.total,
     totalsMatch: Math.abs(Number(q.TotalAmt) - totals.total) < 0.01, updated: !!prior,
     qboSalesTaxOn: usesSalesTax, qboTax: q.TxnTaxDetail?.TotalTax ?? 0, ourTax: totals.tax,
+    qboTaxPercent: q.TxnTaxDetail?.TaxLine?.[0]?.TaxLineDetail?.TaxPercent ?? null, ourTaxPercent: num(p.partsTax),
+    dueDate: q.DueDate ?? null, ...(taxNote ? { taxNote } : {}),
   };
 }
 
