@@ -293,6 +293,19 @@ async function pushInvoice(invoiceId: string) {
   const mech = (await dbGet(`mechanics?id=eq.${encodeURIComponent(inv.mechanic_id)}&select=id,data`))[0];
   if (!mech) throw new NeedsFix("This invoice's mechanic profile is missing.");
   const c = await liveConnection(mech.id);
+  const prior = (await dbGet(`qbo_invoice_sync?invoice_id=eq.${encodeURIComponent(inv.id)}&select=*`))[0];
+  // Never create a second invoice under a number their QuickBooks already uses: the customer
+  // has one invoice #1005 from them already, and two in the books is how payments get applied
+  // to the wrong one. The fix is the number in QuickTurn, so say exactly which one clashes.
+  if (!(prior && prior.realm_id === c.realm_id) && inv.number) {
+    const clash = (await query(c, `select Id, DocNumber, TotalAmt, CustomerRef, TxnDate from Invoice where DocNumber = '${esc(String(inv.number).slice(0, 21))}'`))
+      ?.QueryResponse?.Invoice?.[0];
+    if (clash) {
+      throw new NeedsFix(`QuickBooks already has an invoice #${clash.DocNumber} (${clash.CustomerRef?.name ?? "another customer"}, `
+        + `$${Number(clash.TotalAmt).toFixed(2)}, ${clash.TxnDate}). Nothing was added. Give this invoice a number QuickBooks `
+        + `has not used, and set "Next invoice number" in Settings above their highest so it doesn't happen again.`);
+    }
+  }
   const job = inv.data?.job ?? inv.data ?? {};
   const p = mech.data ?? {};
   const totals = calc(p, job);
@@ -373,25 +386,12 @@ async function pushInvoice(invoiceId: string) {
     ...(txnTax ? { TxnTaxDetail: txnTax } : {}),
   };
 
-  const prior = (await dbGet(`qbo_invoice_sync?invoice_id=eq.${encodeURIComponent(inv.id)}&select=*`))[0];
   let saved;
   if (prior && prior.realm_id === c.realm_id) {
     // Already in QuickBooks: update it in place rather than making a duplicate.
     const cur = await qbo(c, "GET", `invoice/${prior.qbo_id}`);
     saved = await qbo(c, "POST", "invoice", { ...body, Id: prior.qbo_id, SyncToken: cur.Invoice.SyncToken, sparse: false });
   } else {
-    // Never create a second invoice under a number their QuickBooks already uses: the customer
-    // has one invoice #1005 from them already, and two in the books is how payments get applied
-    // to the wrong one. The fix is the number in QuickTurn, so say exactly which one clashes.
-    if (body.DocNumber) {
-      const clash = (await query(c, `select Id, DocNumber, TotalAmt, CustomerRef, TxnDate from Invoice where DocNumber = '${esc(String(body.DocNumber))}'`))
-        ?.QueryResponse?.Invoice?.[0];
-      if (clash) {
-        throw new NeedsFix(`QuickBooks already has an invoice #${clash.DocNumber} (${clash.CustomerRef?.name ?? "another customer"}, `
-          + `$${Number(clash.TotalAmt).toFixed(2)}, ${clash.TxnDate}). Nothing was added. Give this invoice a number QuickBooks `
-          + `has not used, and set "Next invoice number" in Settings above their highest so it doesn't happen again.`);
-      }
-    }
     saved = await qbo(c, "POST", "invoice", body);
   }
   const q = saved.Invoice;
