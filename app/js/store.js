@@ -8,7 +8,7 @@
 import { reactive } from '../vendor/vue.esm-browser.prod.js';
 import * as cloud from './cloud.js';
 import {
-  ageLabel, applyDraft as mergeDraft, blankJob, blankProfile, blankSettings, calc, compareDraft,
+  ageLabel, applyDraft as mergeDraft, matchCustomer, blankJob, blankProfile, blankSettings, calc, compareDraft,
   askableMissing, askSmsText, correctionSummary, csvFor, missingBusiness, readSettings, waitLevel,
   invoiceSmsText, missingRequired, money, normPhone, num, smsPhonesOf, today,
 } from './core.js';
@@ -73,6 +73,10 @@ export const state = reactive({
   qbSync: {},
   /** mechanic id -> { highest, count }: the invoice numbers already used in their QuickBooks. */
   qbNumbers: {},
+  /** mechanic id -> [{ name, qboId, email, phone, address }]: their QuickBooks customers. */
+  qbCustomers: {},
+  /** What happened to the drafted customer name, shown under Bill to: { from, to } once snapped. */
+  qbNameFix: null,
 
   /**
    * What the review screen's message box holds, when somebody has typed in it.
@@ -807,6 +811,7 @@ export function startNew() {
   state.sendOk = null;
   state.qbMsg = '';
   state.qbOk = null;
+  state.qbNameFix = null;
   state.view = 'review';
   persist();
 }
@@ -842,6 +847,7 @@ export function openInvoice(id) {
   state.sendOk = null;
   state.qbMsg = '';
   state.qbOk = null;
+  state.qbNameFix = null;
   state.view = 'review';
   persist();
 }
@@ -1112,6 +1118,7 @@ export async function draftWithAI(notes = '') {
   state.sendOk = null;
   state.qbMsg = '';
   state.qbOk = null;
+  state.qbNameFix = null;
   try {
     const result = await cloud.draft({
       notes, images: state.photos, messageIds: state.draftMessageIds,
@@ -1135,6 +1142,9 @@ export async function draftWithAI(notes = '') {
       heard: result.heard || [],
       source: state.draftMessageIds.length ? (notes.trim() ? 'mixed' : 'texts') : 'typed',
     };
+    // After the baseline on purpose: if the draft misspelled the customer, that is a miss by the
+    // draft, and the accuracy numbers should count it as one.
+    await matchDraftCustomer();
     persist();
     state.view = 'review';
     toast(merged.questions.length
@@ -1211,6 +1221,7 @@ export async function draftFromSelected() {
   state.sendOk = null;
   state.qbMsg = '';
   state.qbOk = null;
+  state.qbNameFix = null;
   await draftWithAI('');
 }
 
@@ -1831,4 +1842,78 @@ export function continueQuickBooksNumbering(p) {
   p.nextNumber = highest + 1;
   touchProfile();
   toast(`Next QuickTurn invoice will be #${highest + 1}`);
+}
+
+// ---------------------------------------------------------------------------
+// The mechanic's QuickBooks customers
+// ---------------------------------------------------------------------------
+
+const CUSTOMERS_FRESH_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Load the copy of this mechanic's QuickBooks customers, refreshing it from QuickBooks first when
+ * it has never been pulled or is more than six hours old. Quietly does nothing when they have not
+ * connected QuickBooks: matching is a help, never a step anyone has to wait on.
+ */
+export async function loadQbCustomers(mechanicId, { force = false } = {}) {
+  if (!state.signedIn || !mechanicId || !qbConnected(mechanicId)) return [];
+  const conn = qbConnectionFor(mechanicId);
+  const synced = Date.parse(conn?.customers_synced_at || '') || 0;
+  if (force || Date.now() - synced > CUSTOMERS_FRESH_MS) {
+    const { ok, data } = await cloud.qbRefreshCustomers(mechanicId);
+    if (ok && conn) conn.customers_synced_at = data.syncedAt;
+  }
+  const rows = await cloud.qbCustomerList(mechanicId);
+  state.qbCustomers[mechanicId] = rows.map((r) => ({
+    name: r.display_name, qboId: r.qbo_id, company: r.company_name || '',
+    email: r.email || '', phone: r.phone || '', address: r.bill_address || '',
+  }));
+  return state.qbCustomers[mechanicId];
+}
+
+/** How the current Bill to stands against this mechanic's QuickBooks customers. */
+export function draftCustomerMatch() {
+  const p = draftProfile();
+  return matchCustomer(state.draft.billTo, state.qbCustomers[p.id]);
+}
+
+/**
+ * Right after a draft: spell the customer the way the mechanic's QuickBooks does.
+ * An exact match (case, punctuation, LLC aside) takes their spelling silently. A clear near-match
+ * ("Bright Landscaping" -> "Bryt Landscaping") is switched too, but said so on screen with an
+ * undo, because a person checks every invoice and should see what changed. Anything less sure is
+ * left as drafted, with suggestions under the field.
+ */
+export async function matchDraftCustomer() {
+  state.qbNameFix = null;
+  const p = draftProfile();
+  // Drafting starts from the queue, which never asks about QuickBooks: ask now if nobody has.
+  if (!state.qbLoaded) { try { await loadQuickBooks(); } catch (err) { console.warn(err); } }
+  if (!qbConnected(p.id)) return;
+  if (!state.qbCustomers[p.id]) {
+    try { await loadQbCustomers(p.id); } catch (err) { console.warn(err); return; }
+  }
+  const m = draftCustomerMatch();
+  if (m.kind === 'exact' || m.kind === 'close') {
+    const from = state.draft.billTo;
+    useQbCustomer(m.customer, { quiet: m.kind === 'exact' });
+    if (m.kind === 'close') state.qbNameFix = { from, to: m.customer.name };
+  }
+}
+
+/** Put a QuickBooks customer on the draft: their exact name, and their address if ours is empty. */
+export function useQbCustomer(c, { quiet = false } = {}) {
+  if (!c) return;
+  if (!quiet) state.qbNameFix = { from: state.draft.billTo, to: c.name };
+  state.draft.billTo = c.name;
+  if (!String(state.draft.billAddress || '').trim() && c.address) state.draft.billAddress = c.address;
+  touchDraft();
+}
+
+/** Put back the name as it was drafted. */
+export function undoQbNameFix() {
+  if (!state.qbNameFix) return;
+  state.draft.billTo = state.qbNameFix.from;
+  state.qbNameFix = null;
+  touchDraft();
 }

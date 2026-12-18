@@ -1057,3 +1057,8 @@ input.code { max-width: 300px; }
 .btn.qb-connect:hover:not(:disabled), .btn.qb-send:hover:not(:disabled) { background: #238016; border-color: #238016; }
 .qb-link-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .qb-link-box .note { margin-bottom: 8px; }
+
+/* Bill to vs the mechanic's QuickBooks customers */
+.cust-note { margin: -4px 0 12px; }
+.btn.chip { padding: 4px 12px; margin: 4px 6px 0 0; border-radius: 999px; font-size: 14px; background: #fff; border: 1px solid #d6dbe4; }
+.btn.chip:hover { border-color: #2ca01c; color: #1d6b13; }

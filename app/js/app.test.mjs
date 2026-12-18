@@ -1524,3 +1524,55 @@ test('QuickBooks sync refuses to create a second invoice under a number they alr
   assert.ok(/where DocNumber = /.test(create), 'the create path no longer checks for an existing invoice number');
   assert.ok(/throw new NeedsFix/.test(create), 'a clash no longer stops the create');
 });
+
+test('customer names: matched to the mechanic\'s QuickBooks spelling, never guessed silently', async () => {
+  const { matchCustomer } = await import('./core.js');
+  const L = ['Bryt Landscaping', 'Summit Freight Lines LLC', 'A&B Trucking, Inc.', 'Jim Smith', 'Smith Diesel',
+    'Bright Ideas Electric'].map((name) => ({ name }));
+  const m = (q) => matchCustomer(q, L);
+  assert.equal(m('bryt landscaping').kind, 'exact');
+  assert.equal(m('Summit Freight Lines').customer.name, 'Summit Freight Lines LLC', 'LLC must not stop a match');
+  assert.equal(m('A and B Trucking').customer.name, 'A&B Trucking, Inc.', '& and Inc must not stop a match');
+  assert.equal(m('Bright Landscaping').kind, 'close');
+  assert.equal(m('Bright Landscaping').customer.name, 'Bryt Landscaping');
+  assert.equal(m('Smith').kind, 'suggest', 'two plausible customers: a person picks');
+  assert.equal(m('Peak Towing').kind, 'new');
+  assert.equal(matchCustomer('Anyone', []).kind, 'none', 'no list, no opinion');
+});
+
+test('after a draft, a misspelled customer is switched to their QuickBooks name, visibly, with undo', async () => {
+  const store = await import('./store.js');
+  const { state } = store;
+  state.draftProfileId = null;
+  const p = store.draftProfile();
+  state.qbConnections = { [p.id]: { mechanic_id: p.id, company_name: 'Rocky Ridge Diesel LLC', needs_reconnect: false } };
+  state.qbCustomers[p.id] = [{ name: 'Bryt Landscaping', qboId: '7', address: '12 Main St, Provo, UT' }];
+
+  state.draft.billTo = 'Bright Landscaping';
+  state.draft.billAddress = '';
+  await store.matchDraftCustomer();
+  assert.equal(state.draft.billTo, 'Bryt Landscaping');
+  assert.equal(state.draft.billAddress, '12 Main St, Provo, UT', 'an empty address is filled from QuickBooks');
+  assert.deepEqual(state.qbNameFix, { from: 'Bright Landscaping', to: 'Bryt Landscaping' });
+
+  store.undoQbNameFix();
+  assert.equal(state.draft.billTo, 'Bright Landscaping');
+  assert.equal(state.qbNameFix, null);
+
+  // Not connected: nothing changes.
+  state.qbConnections = {};
+  state.draft.billTo = 'Bright Landscaping';
+  await store.matchDraftCustomer();
+  assert.equal(state.draft.billTo, 'Bright Landscaping');
+  delete state.qbCustomers[p.id];
+});
+
+test('QuickBooks function keeps the customer copy in step and forgets it on disconnect', async () => {
+  const fn = await readFile(join(here, '..', '..', 'supabase', 'functions', 'quickbooks', 'index.ts'), 'utf8');
+  assert.ok(/syncCustomers\(\{ \.\.\.conn \}/.test(fn), 'the customer list is no longer pulled on connect');
+  assert.ok(/qbo_customers\?mechanic_id=eq\.\$\{encodeURIComponent\(mechanicId\)\}`, \{ method: "DELETE"/.test(fn),
+    'disconnecting no longer deletes the customer copy');
+  assert.ok(/same\.length === 1/.test(fn), 'only an unambiguous same-name customer may be reused');
+  const sql = await readFile(join(here, '..', '..', 'supabase', 'schema.sql'), 'utf8');
+  assert.ok(/create table if not exists public\.qbo_customers/.test(sql));
+});

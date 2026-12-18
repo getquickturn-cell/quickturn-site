@@ -179,18 +179,78 @@ async function qbo(c: Record<string, string>, method: string, path: string, body
 const query = (c: Record<string, string>, q: string) => qbo(c, "GET", `query?query=${encodeURIComponent(q)}`);
 const esc = (s: string) => String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
-async function findOrCreateCustomer(c: Record<string, string>, job: Record<string, unknown>) {
+// ---- the mechanic's customer list -------------------------------------------------------------
+//
+// Copied into qbo_customers so the app can spell each customer the way the mechanic's books do
+// ("Bryt Landscaping", not the "Bright Landscaping" a voice memo turns into). Names and contact
+// details only; refreshed on connect, when the app finds the copy stale, and as we add customers.
+// Deleted with the connection on disconnect.
+
+// Same reduction as normName() in app/js/core.js: case, punctuation and LLC/Inc/Co don't count.
+function normName(s: unknown) {
+  return String(s ?? "").toLowerCase().replace(/&/g, " and ").replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(l\.?l\.?c|inc|incorporated|co|corp|corporation|company|ltd|limited|pllc|llp)\b\.?/g, " ")
+    .replace(/\s+/g, " ").trim();
+}
+
+function customerRow(mechanicId: string, x: Record<string, any>) {
+  const a = x.BillAddr ?? {};
+  const addr = [a.Line1, a.Line2, [a.City, a.CountrySubDivisionCode].filter(Boolean).join(", "), a.PostalCode]
+    .filter((v) => v && String(v).trim()).join(" ").trim();
+  return {
+    mechanic_id: mechanicId, qbo_id: String(x.Id), display_name: String(x.DisplayName ?? "").slice(0, 200),
+    company_name: x.CompanyName ? String(x.CompanyName).slice(0, 200) : null,
+    email: x.PrimaryEmailAddr?.Address ?? null, phone: x.PrimaryPhone?.FreeFormNumber ?? null,
+    bill_address: addr || null, updated_at: new Date().toISOString(),
+  };
+}
+
+async function syncCustomers(c: Record<string, string>, mechanicId: string) {
+  const rows: Record<string, unknown>[] = [];
+  for (let start = 1; start <= 10000; start += 1000) {
+    const page = (await query(c, `select * from Customer where Active = true STARTPOSITION ${start} MAXRESULTS 1000`))
+      ?.QueryResponse?.Customer ?? [];
+    for (const x of page) if (x.DisplayName) rows.push(customerRow(mechanicId, x));
+    if (page.length < 1000) break;
+  }
+  // Replace, not merge: a customer deleted or made inactive in QuickBooks should stop being offered.
+  await dbWrite("DELETE", `qbo_customers?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, undefined);
+  for (let i = 0; i < rows.length; i += 500) {
+    await dbWrite("POST", "qbo_customers?on_conflict=mechanic_id,qbo_id", rows.slice(i, i + 500), "resolution=merge-duplicates,return=minimal");
+  }
+  const at = new Date().toISOString();
+  await dbWrite("PATCH", `qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, { customers_synced_at: at });
+  return { count: rows.length, syncedAt: at };
+}
+
+async function findOrCreateCustomer(c: Record<string, string>, job: Record<string, unknown>, mechanicId: string) {
   const name = String(job.billTo ?? "").trim().slice(0, 100);
   if (!name) throw new NeedsFix("This invoice has no customer name, which QuickBooks requires.");
   const found = await query(c, `select Id, DisplayName from Customer where DisplayName = '${esc(name)}'`);
   const hit = found?.QueryResponse?.Customer?.[0];
   if (hit) return hit.Id;
+  // Not spelled exactly as in their books, but plainly the same customer ("Summit Freight Lines"
+  // for "Summit Freight Lines LLC"): use theirs rather than add a near-duplicate. Only when the
+  // names reduce to the same thing and exactly one customer does -- anything looser is a guess,
+  // and guesses are made in the app, where a person sees them.
+  const key = normName(name);
+  if (key) {
+    const same = (await dbGet(`qbo_customers?mechanic_id=eq.${encodeURIComponent(mechanicId)}&select=qbo_id,display_name`))
+      .filter((r: Record<string, string>) => normName(r.display_name) === key);
+    if (same.length === 1) return same[0].qbo_id;
+  }
   const cust: Record<string, unknown> = { DisplayName: name };
   const addr = String(job.billAddress ?? "").trim();
   if (addr) cust.BillAddr = { Line1: addr.slice(0, 500) };
   const contact = String(job.billContact ?? "").trim();
   if (contact) cust.Notes = `Contact: ${contact}`.slice(0, 2000);
   const made = await qbo(c, "POST", "customer", cust);
+  // Keep the copy current, so the next invoice for them is matched without a full refresh.
+  try {
+    await dbWrite("POST", "qbo_customers?on_conflict=mechanic_id,qbo_id", [customerRow(mechanicId, made.Customer)],
+      "resolution=merge-duplicates,return=minimal");
+  } catch (e) { console.error("Could not record the new customer", e); }
   return made.Customer.Id;
 }
 
@@ -314,7 +374,7 @@ async function pushInvoice(invoiceId: string) {
   const prefs = await qbo(c, "GET", "preferences");
   const usesSalesTax = !!prefs?.Preferences?.TaxPrefs?.UsingSalesTax;
 
-  const customerId = await findOrCreateCustomer(c, job);
+  const customerId = await findOrCreateCustomer(c, job, mech.id);
   const cache = new Map<string, string>();
   const Line = [];
   for (const l of totals.lines) {
@@ -461,6 +521,11 @@ Deno.serve(async (req) => {
         const info = await qbo({ ...conn } as unknown as Record<string, string>, "GET", `companyinfo/${realmId}`);
         await dbWrite("PATCH", `qbo_connections?mechanic_id=eq.${encodeURIComponent(row.mechanic_id)}`, { company_name: info?.CompanyInfo?.CompanyName ?? null });
       } catch (_) { /* the name is a nicety */ }
+      // Their customer list, so the very first invoice can use their spelling. A failure here is
+      // not a failed connection: the app refreshes the list again when it finds it missing.
+      try {
+        await syncCustomers({ ...conn } as unknown as Record<string, string>, row.mechanic_id);
+      } catch (e) { console.error("Customer list not pulled on connect", e); }
       return redirect(`${SITE}/quickbooks/connected/`);
     }
 
@@ -480,13 +545,26 @@ Deno.serve(async (req) => {
     }
 
     if (body.action === "status") {
-      const rows = await dbGet("qbo_connections?select=mechanic_id,realm_id,env,company_name,needs_reconnect,connected_at,refresh_expires_at");
+      const rows = await dbGet("qbo_connections?select=mechanic_id,realm_id,env,company_name,needs_reconnect,connected_at,refresh_expires_at,customers_synced_at");
       return json({ env: qboEnv(), connections: rows });
     }
 
     if (body.action === "invoice") {
       try {
         return json({ ok: true, ...(await pushInvoice(String(body.invoiceId ?? ""))) });
+      } catch (e) {
+        if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
+        if (e instanceof NeedsFix) return json({ error: e.message }, 422);
+        throw e;
+      }
+    }
+
+    // Pull (or refresh) this mechanic's customer list from QuickBooks into qbo_customers.
+    if (body.action === "customers") {
+      try {
+        const mechanicId = String(body.mechanicId ?? "");
+        const c = await liveConnection(mechanicId);
+        return json({ ok: true, ...(await syncCustomers(c, mechanicId)) });
       } catch (e) {
         if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
         if (e instanceof NeedsFix) return json({ error: e.message }, 422);
@@ -542,6 +620,7 @@ Deno.serve(async (req) => {
         });
         if (!r.ok) console.error("QBO revoke failed", r.status, "intuit_tid", r.headers.get("intuit_tid"));
         await fetch(`${SUPA}/rest/v1/qbo_connections?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, { method: "DELETE", headers: db });
+        await fetch(`${SUPA}/rest/v1/qbo_customers?mechanic_id=eq.${encodeURIComponent(mechanicId)}`, { method: "DELETE", headers: db });
       }
       return json({ ok: true, disconnected: !!c });
     }

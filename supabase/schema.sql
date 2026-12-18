@@ -391,3 +391,26 @@ create table if not exists public.qbo_invoice_sync (
 alter table public.qbo_invoice_sync enable row level security;
 drop policy if exists "team read qbo sync" on public.qbo_invoice_sync;
 create policy "team read qbo sync" on public.qbo_invoice_sync for select to authenticated using (true);
+
+-- ---------------------------------------------------------------------------------------------
+-- A copy of each connected mechanic's QuickBooks customer list (names and contact details only),
+-- so drafts use the customer's name exactly as it is in their books. Written only by the
+-- `quickbooks` edge function (service role); the team can read it. Replaced on each refresh and
+-- deleted when the mechanic disconnects QuickBooks.
+-- ---------------------------------------------------------------------------------------------
+create table if not exists public.qbo_customers (
+  mechanic_id   text not null references public.mechanics(id) on delete cascade,
+  qbo_id        text not null,
+  display_name  text not null,
+  company_name  text,
+  email         text,
+  phone         text,
+  bill_address  text,
+  updated_at    timestamptz not null default now(),
+  primary key (mechanic_id, qbo_id)
+);
+alter table public.qbo_customers enable row level security;
+drop policy if exists "team read qbo customers" on public.qbo_customers;
+create policy "team read qbo customers" on public.qbo_customers for select to authenticated using (true);
+
+alter table public.qbo_connections add column if not exists customers_synced_at timestamptz;

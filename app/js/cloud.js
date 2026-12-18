@@ -606,6 +606,21 @@ export const qbDisconnect = (mechanicId) => callQuickBooks({ action: 'disconnect
 /** Create the invoice in the mechanic's QuickBooks, or update it if it is already there. */
 export const qbSendInvoice = (invoiceId) => callQuickBooks({ action: 'invoice', invoiceId });
 
+/** Pull this mechanic's customer list from QuickBooks into QuickTurn (replaces the old copy). */
+export const qbRefreshCustomers = (mechanicId) => callQuickBooks({ action: 'customers', mechanicId });
+
+/** The copy of a mechanic's QuickBooks customers, for matching names on drafts. [] on failure. */
+export async function qbCustomerList(mechanicId) {
+  try {
+    const rows = await rest(`qbo_customers?mechanic_id=eq.${encodeURIComponent(mechanicId)}`
+      + '&select=qbo_id,display_name,company_name,email,phone,bill_address&order=display_name&limit=10000');
+    return Array.isArray(rows) ? rows : [];
+  } catch (err) {
+    console.warn('Could not read the QuickBooks customer list', err);
+    return [];
+  }
+}
+
 /** The highest plain invoice number already in this mechanic's QuickBooks (read-only). */
 export const qbNumbers = (mechanicId) => callQuickBooks({ action: 'numbers', mechanicId });
 

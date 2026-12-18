@@ -128,7 +128,8 @@ export default {
 
     // ---- QuickBooks ----
     // Status once per visit, and the "already in QuickBooks as #1007" line per invoice.
-    onMounted(() => store.loadQuickBooks());
+    onMounted(async () => { await store.loadQuickBooks(); store.loadQbCustomers(profile.value.id); });
+    watch(() => profile.value.id, (id) => store.loadQbCustomers(id));
     watch(() => state.editingId, (id) => store.loadQbSync(id), { immediate: true });
     const qbConnected = computed(() => store.qbConnected(profile.value.id));
     const qbCompany = computed(() => store.qbConnectionFor(profile.value.id)?.company_name || 'QuickBooks');
@@ -136,7 +137,13 @@ export default {
     const qbSyncMatches = computed(() => !qbSync.value
       || Math.abs(num(qbSync.value.qbo_total) - num(qbSync.value.our_total)) < 0.01);
 
+    // The Bill to name against their QuickBooks customers, live as it is typed.
+    const qbCustomers = computed(() => state.qbCustomers[profile.value.id] || []);
+    const custMatch = computed(() => (qbConnected.value && qbCustomers.value.length && state.draft.billTo
+      ? store.draftCustomerMatch() : { kind: 'none', options: [] }));
+
     return {
+      qbCustomers, custMatch, useQbCustomer: store.useQbCustomer, undoQbNameFix: store.undoQbNameFix,
       qbConnected, qbCompany, qbSync, qbSyncMatches,
       sendToQuickBooks: store.sendToQuickBooks,
       state, notes, showTruck, showDrafting, draftingOpen, showHeard, sourceMessages, profile, totals, missing, missingDetails, needs, invoiceNumber, partAmount, hasContext,
@@ -254,8 +261,29 @@ export default {
 
         <label>Bill to
           <input v-model="state.draft.billTo" :class="{ gap: needs('who to bill') }"
-                 @input="touchDraft" placeholder="Mountain Freight LLC">
+                 @input="touchDraft" placeholder="Mountain Freight LLC"
+                 :list="qbCustomers.length ? 'qb-customer-list' : null" autocomplete="off">
         </label>
+        <datalist v-if="qbCustomers.length" id="qb-customer-list">
+          <option v-for="c in qbCustomers" :key="c.qboId" :value="c.name"></option>
+        </datalist>
+        <!-- How the name stands against their QuickBooks customers -->
+        <p v-if="state.qbNameFix && state.draft.billTo === state.qbNameFix.to" class="note ok cust-note">
+          Changed "{{ state.qbNameFix.from }}" to <strong>{{ state.qbNameFix.to }}</strong> to match
+          {{ qbCompany }}. <button class="btn link" @click="undoQbNameFix">Undo</button>
+        </p>
+        <p v-else-if="custMatch.kind === 'exact'" class="note ok cust-note">
+          ✓ Matches <strong>{{ custMatch.customer.name }}</strong> in {{ qbCompany }}.
+          <button v-if="state.draft.billTo !== custMatch.customer.name" class="btn link"
+                  @click="useQbCustomer(custMatch.customer, { quiet: true })">Use their spelling</button>
+        </p>
+        <p v-else-if="custMatch.kind === 'close' || custMatch.kind === 'suggest'" class="note warn cust-note">
+          Not spelled like any customer in {{ qbCompany }}. Did you mean:
+          <button v-for="c in custMatch.options" :key="c.qboId" class="btn chip" @click="useQbCustomer(c)">{{ c.name }}</button>
+        </p>
+        <p v-else-if="custMatch.kind === 'new'" class="note cust-note">
+          New customer: they'll be added to {{ qbCompany }} when this invoice is sent.
+        </p>
 
         <div class="grid-2">
           <label>Date
