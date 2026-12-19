@@ -1576,3 +1576,58 @@ test('QuickBooks function keeps the customer copy in step and forgets it on disc
   const sql = await readFile(join(here, '..', '..', 'supabase', 'schema.sql'), 'utf8');
   assert.ok(/create table if not exists public\.qbo_customers/.test(sql));
 });
+
+test('Autopilot spells the customer the QuickBooks way, and holds a name it cannot decide', async () => {
+  const { stripTypeScriptTypes } = await import('node:module');
+  const { pathToFileURL } = await import('node:url');
+  const core = await import('./core.js');
+  const names = await import('./names.js');
+  assert.equal(core.matchCustomer, names.matchCustomer, 'the app and Autopilot use one matcher');
+
+  const fn = await readFile(join(here, '..', '..', 'supabase', 'functions', 'draft-invoice', 'index.ts'), 'utf8');
+  const start = fn.indexOf('async function qbCustomerName(');
+  const end = fn.indexOf('\n}\n', start) + 3;
+  assert.ok(start > 0, 'qbCustomerName is gone');
+  const src = stripTypeScriptTypes(fn.slice(start, end))
+    .replace('"../../../app/js/names.js"', JSON.stringify(pathToFileURL(join(here, 'names.js')).href));
+  const make = (rows, ok = true) => new Function('fetch', 'svcHeaders', `${src}; return qbCustomerName;`)(
+    async () => ({ ok, json: async () => rows }), () => ({}));
+  const L = [
+    { display_name: 'Bryt Landscaping', bill_address: '455 N 1200 W Orem, UT' },
+    { display_name: 'Summit Freight Lines LLC', bill_address: '' },
+    { display_name: 'Smith Hauling', bill_address: '' },
+    { display_name: 'Smith Towing', bill_address: '' },
+  ];
+
+  let job = { billTo: 'Bright Landscaping', billAddress: '' };
+  let r = await make(L)('m1', job, 'https://x');
+  assert.equal(job.billTo, 'Bryt Landscaping', 'a clear misspelling is switched');
+  assert.equal(job.billAddress, '455 N 1200 W Orem, UT', 'and an empty address filled in');
+  assert.ok(r.fixed && !r.hold, 'and the switch is noted for the team');
+
+  job = { billTo: 'summit freight lines', billAddress: '1 Main' };
+  r = await make(L)('m1', job, 'https://x');
+  assert.equal(job.billTo, 'Summit Freight Lines LLC', 'the same customer takes their exact spelling');
+  assert.equal(job.billAddress, '1 Main', 'a drafted address is kept');
+  assert.ok(!r.fixed && !r.hold);
+
+  job = { billTo: 'Smith', billAddress: '' };
+  r = await make(L)('m1', job, 'https://x');
+  assert.ok(r.hold, 'a name close to several customers waits for a person');
+  assert.equal(job.billTo, 'Smith', 'and is not changed');
+
+  for (const [rows, ok] of [[[], true], [L, false]]) {
+    job = { billTo: 'Bright Landscaping' };
+    r = await make(rows, ok)('m1', job, 'https://x');
+    assert.deepEqual(r, {}, 'not connected (or no table yet) changes nothing');
+    assert.equal(job.billTo, 'Bright Landscaping');
+  }
+  job = { billTo: 'Peak Towing' };
+  assert.deepEqual(await make(L)('m1', job, 'https://x'), {}, 'a new customer goes as drafted');
+
+  // Wired in before anything is numbered, drawn or texted.
+  const send = fn.slice(fn.indexOf('async function autoSend('));
+  assert.ok(send.indexOf('qbCustomerName(') < send.indexOf('core.calc('), 'the name is settled before totals');
+  assert.ok(send.indexOf('qbCustomerName(') < send.indexOf('renderInvoicePng'), 'the name is settled before drawing');
+  assert.ok(/if \(named\.hold\)[\s\S]{0,300}markAuto/.test(send), 'an undecided name is left for a person');
+});

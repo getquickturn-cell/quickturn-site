@@ -1138,6 +1138,59 @@ async function verifyDraft(
  * from starting, which would break drafting for everybody over a feature that is off by
  * default. Imported here, the same failure disables autopilot and nothing else.
  */
+/**
+ * Spell the customer the way the mechanic's QuickBooks does, before Autopilot sends.
+ *
+ * functions/quickbooks keeps a copy of each connected mechanic's customer list in qbo_customers
+ * (and deletes it on disconnect, so an empty list just means "not connected"). The review
+ * screen does the same matching with an Undo button; Autopilot has no screen, so it only
+ * switches the name when one customer is clearly meant, and leaves the job for a person when
+ * the name is close to several customers rather than guess. Anything that goes wrong here
+ * (table missing, matcher not loadable) sends the invoice exactly as before.
+ */
+async function qbCustomerName(
+  mechanicId: string,
+  job: Record<string, unknown>,
+  supaUrl: string,
+): Promise<{ hold?: string; fixed?: string }> {
+  const name = String(job.billTo ?? "").trim();
+  if (!name) return {};
+  let rows: Array<Record<string, unknown>> = [];
+  try {
+    const r = await fetch(
+      `${supaUrl}/rest/v1/qbo_customers?mechanic_id=eq.${encodeURIComponent(mechanicId)}`
+        + "&select=display_name,bill_address&limit=10000",
+      { headers: svcHeaders() },
+    );
+    if (!r.ok) return {};
+    rows = await r.json();
+  } catch (_) {
+    return {};
+  }
+  if (!Array.isArray(rows) || !rows.length) return {};
+  let names: Record<string, Function>;
+  try {
+    names = await import("../../../app/js/names.js") as unknown as Record<string, Function>;
+  } catch (e) {
+    console.error("Autopilot could not load the customer-name matcher", String(e));
+    return {};
+  }
+  const list = rows.map((r) => ({ name: String(r.display_name ?? ""), address: String(r.bill_address ?? "") }));
+  const m = names.matchCustomer(name, list) as {
+    kind: string; customer?: { name: string; address: string }; options: Array<{ name: string }>;
+  };
+  if ((m.kind === "exact" || m.kind === "close") && m.customer) {
+    job.billTo = m.customer.name;
+    if (!String(job.billAddress ?? "").trim() && m.customer.address) job.billAddress = m.customer.address;
+    return m.kind === "close" && m.customer.name !== name ? { fixed: `"${name}" spelled "${m.customer.name}"` } : {};
+  }
+  if (m.kind === "suggest") {
+    const maybe = m.options.map((o) => `"${o.name}"`).join(" or ");
+    return { hold: `Customer "${name}" isn't spelled like any QuickBooks customer (maybe ${maybe}); needs a person` };
+  }
+  return {};
+}
+
 async function autoSend(
   run: AutoRun,
   draft: Record<string, unknown>,
@@ -1174,6 +1227,14 @@ async function autoSend(
   // zero. Autopilot would have texted the mechanic's customer a $0.00 invoice.
   const applied = core.applyDraft(core.blankJob(sentOn), draft) as { job: Record<string, unknown> };
   const job = applied.job;
+
+  // Their QuickBooks spelling of the customer (see qbCustomerName).
+  const named = await qbCustomerName(run.mechanicId, job, supaUrl);
+  if (named.hold) {
+    console.log("Autopilot held an invoice over the customer name", JSON.stringify({ mechanicId: run.mechanicId }));
+    await markAuto(supaUrl, run, named.hold);
+    return json({ ok: true, did: "left for a person", why: "customer name" });
+  }
   const totals = core.calc(profile, job) as { total: number };
 
   // The same check the review screen makes before it will let anyone send.
@@ -1272,7 +1333,7 @@ async function autoSend(
       invoice_id: id,
       auto_at: new Date().toISOString(),
       auto_tries: run.tries + 1,
-      auto_note: `Autopilot sent invoice #${number}`,
+      auto_note: `Autopilot sent invoice #${number}${named.fixed ? ` (${named.fixed} to match QuickBooks)` : ""}`,
     }),
   }).catch((e) => console.error("Autopilot could not attach the texts", String(e)));
 
