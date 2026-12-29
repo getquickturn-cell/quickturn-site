@@ -25,7 +25,7 @@
 // Prices come from the same calc() the app and the invoice image use, so QuickBooks gets the
 // exact lines the customer saw. Pinned to a commit: a deploy from the dashboard editor cannot
 // reach files outside this function's folder.
-import { calc, num } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/a5ca6877b1a3b8f05e0809a87b3c01c3f0f4dd56/app/js/core.js";
+import { calc, dueDays, num, termsOf } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/46f7d2e633cafa1a345ed1b3e87966864cbe179a/app/js/core.js";
 
 function secret(...names: string[]): string {
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -312,14 +312,10 @@ async function taxCodeFor(c: Record<string, string>, rate: number, taxPrefs: Rec
   return { id: String(made.TaxCodeId), note: `Added a ${rate}% sales tax rate to their QuickBooks to match QuickTurn.` };
 }
 
-// Days until due from the mechanic's free-text terms ("Due on receipt", "Net 30", "15 days").
-// Null when the words give no number, so QuickBooks' own default stands rather than a guess.
-export function dueDays(terms: unknown): number | null {
-  const t = String(terms ?? "").toLowerCase().trim();
-  if (!t || /receipt|upon|immediate|\bcod\b|on completion/.test(t)) return 0;
-  const m = t.match(/(\d{1,3})/);
-  return m ? Number(m[1]) : null;
-}
+// Days until due from free-text terms ("Due on receipt", "Net 30", "two weeks") now comes from
+// core.js, the same function the app and the CSV use. Null when the words give no number, so
+// QuickBooks' own default stands rather than a guess.
+export { dueDays };
 
 async function termsFor(c: Record<string, string>, terms: unknown, days: number | null) {
   const list = (await query(c, "select * from Term where Active = true"))?.QueryResponse?.Term ?? [];
@@ -422,10 +418,12 @@ async function pushInvoice(invoiceId: string) {
     }
   }
 
-  // Terms and due date as the mechanic set them in QuickTurn, not QuickBooks' company default.
+  // Terms and due date as the mechanic set them in QuickTurn, not QuickBooks' company default:
+  // what they said for this job ("net 15 on this one") if anything, else their Settings.
   const txnDate = job.date ? String(job.date).slice(0, 10) : "";
-  const days = dueDays(p.terms || "Due on receipt");
-  const termId = await termsFor(c, p.terms || "Due on receipt", days);
+  const terms = termsOf(p, job);
+  const days = dueDays(terms);
+  const termId = await termsFor(c, terms, days);
   let dueDate = "";
   if (txnDate && days !== null) {
     const d = new Date(txnDate + "T00:00:00Z");
