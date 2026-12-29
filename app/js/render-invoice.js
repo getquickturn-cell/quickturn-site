@@ -10,7 +10,7 @@
  * measuring pass to drift out of sync with the first.
  */
 
-import { calc, money, num } from './core.js';
+import { calc, money, num, termsOf } from './core.js';
 
 /*
  * Sized so the text is legible when a phone shows the whole image at once.
@@ -149,7 +149,7 @@ function layout(ctx, p, invoice, totals, paint) {
   y += 26;
   text(usDate(job.date), right, 22, 400, MUTED, 'right');
   y += 30;
-  text(p.terms || 'Due on receipt', right, 22, 400, MUTED, 'right');
+  text(termsOf(p, job), right, 22, 400, MUTED, 'right');
   y += 30;
   if (job.po) { text('PO ' + job.po, right, 22, 400, MUTED, 'right'); y += 30; }
 

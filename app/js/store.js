@@ -259,7 +259,7 @@ export const draftHasContent = () => {
   const j = state.draft;
   const text = (v) => !!String(v || '').trim();
   return text(j.billTo) || text(j.work) || text(j.po) || text(j.unit) || text(j.vehicle)
-    || num(j.laborHours) || num(j.driveHours) || j.roadCall
+    || num(j.laborHours) || num(j.driveHours) || j.roadCall || j.afterHours
     || (j.parts || []).some((p) => text(p.desc) || num(p.cost))
     || (j.extras || []).some((x) => text(x.desc) || num(x.amount));
 };

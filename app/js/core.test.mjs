@@ -21,6 +21,7 @@ import {
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
   readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
   askableMissing, askSmsText, smsSegments, smsSafeName, LINK_TLDS, phoneClashes,
+  termsOf, dueDays, dueDateOf,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -1197,4 +1198,58 @@ test('invoiceSmsText() still fits one segment for a long customer name', () => {
   const text = invoiceSmsText(p, inv);
   assert.ok(text.length <= 160,
     `a long customer name must not push the invoice text to two segments, got ${text.length}`);
+});
+
+// --- Payment terms said for one job, and the after-hours call-out (Dec 29, 2026) -------------
+
+test('termsOf(): the job\'s own terms win, then Settings, then Due on receipt', () => {
+  assert.equal(termsOf({ terms: 'Net 30' }, { terms: 'Net 15' }), 'Net 15');
+  assert.equal(termsOf({ terms: 'Net 30' }, { terms: '  ' }), 'Net 30');
+  assert.equal(termsOf({ terms: '' }, {}), 'Due on receipt');
+  assert.equal(termsOf(null, null), 'Due on receipt');
+});
+
+test('dueDays() reads the ways mechanics say terms', () => {
+  assert.equal(dueDays('Due on receipt'), 0);
+  assert.equal(dueDays('Net 15'), 15);
+  assert.equal(dueDays('net 30'), 30);
+  assert.equal(dueDays('due in 45 days'), 45);
+  assert.equal(dueDays('two weeks'), 14);
+  assert.equal(dueDays('2 weeks'), 14);
+  assert.equal(dueDays(''), 0);
+  assert.equal(dueDays('when he can'), null);
+});
+
+test('dueDateOf() counts the days from the job date', () => {
+  assert.equal(dueDateOf('2026-12-29', 'Net 15'), '2027-01-13');
+  assert.equal(dueDateOf('2026-12-29', 'Due on receipt'), '2026-12-29');
+  assert.equal(dueDateOf('', 'Net 15'), '');
+});
+
+test('applyDraft() takes spoken terms and an after-hours call, never over what was typed', () => {
+  const { job: j } = applyDraft(job({}), { terms: 'Net 15', afterHours: true, roadCall: true });
+  assert.equal(j.terms, 'Net 15');
+  assert.equal(j.afterHours, true);
+  const { job: kept } = applyDraft(job({ terms: 'Net 30' }), { terms: 'Net 15' });
+  assert.equal(kept.terms, 'Net 30');
+  const { job: none } = applyDraft(job({}), { terms: '', afterHours: false });
+  assert.equal(none.terms, '');
+  assert.equal(none.afterHours, false);
+});
+
+test('calc() adds the after-hours fee on top of the road call, only when one is set', () => {
+  const p = { ...RATES, roadCallFee: 150, afterHoursFee: 200 };
+  const lines = calc(p, job({ roadCall: true, afterHours: true })).lines;
+  assert.deepEqual(lines.map((l) => [l.kind, l.amount]), [['Road call', 150], ['After-hours call-out', 200]]);
+  assert.equal(calc({ ...p, afterHoursFee: 0 }, job({ afterHours: true })).total, 0);
+  assert.equal(blankProfile('x').afterHoursFee, 0);
+  assert.equal(blankJob('2026-12-29').afterHours, false);
+  assert.equal(blankJob('2026-12-29').terms, '');
+});
+
+test('csvFor() writes the job\'s terms and the due date they give', () => {
+  const csv = csvFor([{ number: 1009, job: job({ date: '2026-12-29', billTo: 'Red Rock', laborHours: 4, terms: 'Net 15' }) }],
+    () => ({ ...RATES, terms: 'Due on receipt' }));
+  const row = csv.split('\n')[1];
+  assert.ok(row.includes('"12/29/2026","01/13/2027","Net 15"'), row);
 });

@@ -256,7 +256,7 @@ function invoiceSvg(p: any, invoice: any, fonts: Record<Weight, OtFont>): string
   y += 26;
   text(usDate(job.date), right, 22, 400, MUTED, "right");
   y += 30;
-  text(p.terms || "Due on receipt", right, 22, 400, MUTED, "right");
+  text(String(job.terms || "").trim() || p.terms || "Due on receipt", right, 22, 400, MUTED, "right");
   y += 30;
   if (job.po) { text("PO " + job.po, right, 22, 400, MUTED, "right"); y += 30; }
 

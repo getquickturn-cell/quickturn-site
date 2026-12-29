@@ -144,7 +144,7 @@ export const blankProfile = (id) => ({
   // The numbers this mechanic may text from: their own, a spouse's, a helper's. A text
   // from a number on none of them reaches nobody, and the job is lost.
   textFrom: '', textFrom2: '', textFrom3: '',
-  laborRate: 125, driveRate: 90, roadCallFee: 150, partsMarkup: 25, partsTax: 7.25,
+  laborRate: 125, driveRate: 90, roadCallFee: 150, afterHoursFee: 0, partsMarkup: 25, partsTax: 7.25,
   /**
    * Whether sales tax is switched on in THIS mechanic's QuickBooks: '' unknown, 'on', 'off'.
    *
@@ -170,8 +170,46 @@ export const blankJob = (date) => ({
   // is required is an answer rather than a number.
   date: date || today(), po: '', noPo: false, billTo: '', billContact: '', billAddress: '', unit: '',
   vehicle: '', vin: '', mileage: '', work: '', laborHours: '', driveHours: '', roadCall: false,
+  // Both blank/false unless the mechanic says so for this job. `terms` empty means "use the
+  // terms in their Settings" -- see termsOf().
+  afterHours: false, terms: '',
   includeSupplies: true, note: '', parts: [], extras: [],
 });
+
+/**
+ * The payment terms on one invoice: what the mechanic said for this job ("net 15 on this one")
+ * if anything, else the terms in their Settings, else "Due on receipt".
+ *
+ * Before this existed the job had no terms of its own, so a mechanic who said "Net 15" in a voice
+ * memo got their default printed on the invoice and sent to QuickBooks anyway.
+ */
+export const termsOf = (p, j) =>
+  String((j && j.terms) || '').trim() || String((p && p.terms) || '').trim() || 'Due on receipt';
+
+/**
+ * Days until due from free-text terms: "Due on receipt" 0, "Net 15" 15, "due in 30 days" 30,
+ * "two weeks" 14. null when the words carry no number of days QuickTurn can trust.
+ * functions/quickbooks imports this one, so the app, the CSV and QuickBooks agree on a due date.
+ */
+export function dueDays(terms) {
+  const t = String(terms ?? '').toLowerCase().trim();
+  if (!t || /receipt|upon|on completion|immediate|cash|cod\b/.test(t)) return 0;
+  const words = { one: 1, two: 2, three: 3, four: 4, six: 6 };
+  const wk = t.match(/\b(\d+|one|two|three|four|six)\s*weeks?\b/);
+  if (wk) return 7 * (words[wk[1]] ?? Number(wk[1]));
+  const n = t.match(/\b(\d{1,3})\b/);
+  return n ? Number(n[1]) : null;
+}
+
+/** Due date (YYYY-MM-DD) for a job date and terms; the job date itself when no days are known. */
+export function dueDateOf(date, terms) {
+  const d = String(date || '').slice(0, 10);
+  const days = dueDays(terms);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !days) return d;
+  const at = new Date(d + 'T00:00:00Z');
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
+}
 
 /**
  * Price one job against one mechanic's rates.
@@ -206,6 +244,14 @@ export function calc(p, j) {
   if (j.roadCall && num(p.roadCallFee)) lines.push({
     tag: 'CALL', kind: 'Road call', desc: 'Road-call / dispatch fee', qty: 1, unit: '',
     rate: num(p.roadCallFee), amount: cents(num(p.roadCallFee)), taxable: false,
+  });
+
+  // On top of the road call, not instead of it: mechanics quote the after-hours / emergency
+  // call-out as its own charge. Nothing is billed when they have no fee set -- QuickTurn never
+  // invents a price -- and the review screen says so.
+  if (j.afterHours && num(p.afterHoursFee)) lines.push({
+    tag: 'AFTER', kind: 'After-hours call-out', desc: 'After-hours / emergency call-out', qty: 1,
+    unit: '', rate: num(p.afterHoursFee), amount: cents(num(p.afterHoursFee)), taxable: false,
   });
 
   let partsTotal = 0;
@@ -296,6 +342,8 @@ const FIELDS = [
   ['vin', 'VIN', 'text'],
   ['mileage', 'mileage', 'number'],
   ['roadCall', 'road call', 'bool'],
+  ['afterHours', 'after-hours call-out', 'bool'],
+  ['terms', 'payment terms', 'text'],
   ['note', 'note', 'text'],
 ];
 
@@ -711,8 +759,9 @@ export function csvFor(invoices, profileFor) {
     const memo = [j.po && 'PO ' + j.po, j.unit && 'Unit ' + j.unit, j.vin && 'VIN ' + j.vin,
       j.mileage && j.mileage + ' mi'].filter(Boolean).join(' | ');
     const { lines, tax } = calc(p, j);
+    const terms = termsOf(p, j);
     const row = (kind, desc, qty, rate, amount, taxable) => rows.push(
-      [inv.number, j.billTo, toUS(j.date), toUS(j.date), p.terms || 'Due on receipt',
+      [inv.number, j.billTo, toUS(j.date), toUS(dueDateOf(j.date, terms)), terms,
         memo, kind, desc, qty, rate.toFixed(2), amount.toFixed(2),
         taxable ? 'Y' : 'N', taxable ? num(p.partsTax) + '%' : ''].map(quote).join(','),
     );
@@ -784,7 +833,7 @@ function fillCosts(have, offered, key) {
 export function applyDraft(job, draft) {
   const next = { ...job };
   const text = ['billTo', 'billContact', 'billAddress', 'po', 'unit', 'vehicle', 'vin',
-    'mileage', 'work', 'note', 'date'];
+    'mileage', 'work', 'note', 'date', 'terms'];
   for (const key of text) {
     const value = String((draft && draft[key]) || '').trim();
     if (value && !String(next[key] || '').trim()) next[key] = value;
@@ -793,6 +842,7 @@ export function applyDraft(job, draft) {
     if (num(draft && draft[key]) && !num(next[key])) next[key] = num(draft[key]);
   }
   if (draft && draft.roadCall) next.roadCall = true;
+  if (draft && draft.afterHours) next.afterHours = true;
   // Only the AI saying there is genuinely no PO satisfies this -- never silence. See the noPo
   // field's own doc in the AI schema (draft-invoice/index.ts) for why.
   if (draft && draft.noPo) next.noPo = true;

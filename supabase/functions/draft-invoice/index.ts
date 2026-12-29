@@ -59,6 +59,8 @@ const SCHEMA = {
     laborRate: { type: "number", description: "Hourly labor rate the mechanic stated in these notes, or 0 if not stated" },
     driveHours: { type: "number" },
     roadCall: { type: "boolean", description: "True only if a road call, service call or dispatch is mentioned" },
+    afterHours: { type: "boolean", description: "True only if the notes say the call was after hours, at night, on a weekend or holiday, or an emergency call-out" },
+    terms: { type: "string", description: "Payment terms the mechanic stated for THIS job, written plainly (\"Net 15\", \"Net 30\", \"Due on receipt\"), or empty when the notes say nothing about when it is due" },
     parts: {
       type: "array",
       items: {
@@ -90,7 +92,7 @@ const SCHEMA = {
   // rather than being guessed at.
   required: [
     "billTo", "billContact", "billAddress", "po", "noPo", "date", "unit", "vehicle", "vin", "mileage",
-    "work", "laborHours", "laborRate", "driveHours", "roadCall", "parts", "extras", "note",
+    "work", "laborHours", "laborRate", "driveHours", "roadCall", "afterHours", "terms", "parts", "extras", "note",
     "questions",
   ],
   additionalProperties: false,
@@ -110,6 +112,13 @@ Rules:
   If parts are mentioned and the notes do not say who bought them, assume the mechanic did and
   ask in "questions".
 - Convert minutes to hours (40 min = 0.67).
+- "afterHours" is true for an after-hours, night, weekend, holiday or emergency call-out. It is a
+  separate charge QuickTurn adds from the mechanic's settings, so do not also put it in "extras"
+  unless the notes give it a price different from his usual. An emergency road call also sets roadCall.
+- "terms" is only for payment terms the notes give for this job ("net 15", "due in 30 days" -> "Net 30",
+  "two weeks" -> "Net 14", "due on receipt"). Leave it empty when the notes say nothing about it;
+  the mechanic's usual terms apply then. A deposit or amount already paid is not terms; it goes in
+  "extras" as a negative amount.
 - Set "noPo" true only when the notes actually say there is no PO, none is needed, or it's a cash
   job. If the notes simply never mention a PO at all, leave both "po" empty and "noPo" false --
   silence is not the same as "no PO," and the invoice can't go out either way without a person

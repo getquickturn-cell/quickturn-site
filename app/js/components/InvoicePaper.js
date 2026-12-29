@@ -9,7 +9,7 @@
 
 import { computed } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { calc, money, num } from '../core.js';
+import { calc, money, num, termsOf } from '../core.js';
 
 export default {
   setup() {
@@ -32,7 +32,7 @@ export default {
       state.draft.mileage && num(state.draft.mileage).toLocaleString('en-US') + ' mi',
     ].filter(Boolean).join('  ·  '));
 
-    return { state, profile, invoice, totals, money, num, usDate, vehicle };
+    return { state, profile, invoice, totals, money, num, termsOf, usDate, vehicle };
   },
 
   template: `
@@ -47,7 +47,7 @@ export default {
           <p class="paper-label">INVOICE</p>
           <p class="paper-num">#{{ invoice.number }}</p>
           <p>{{ usDate(state.draft.date) }}</p>
-          <p>{{ profile.terms || 'Due on receipt' }}</p>
+          <p>{{ termsOf(profile, state.draft) }}</p>
           <p v-if="state.draft.po">PO {{ state.draft.po }}</p>
         </div>
       </header>

@@ -234,6 +234,9 @@ export default {
           <label>Road-call fee <span class="opt">per call-out</span>
             <input v-model="profile.roadCallFee" inputmode="decimal" @input="touch">
           </label>
+          <label>After-hours fee <span class="opt">emergency call-out, added on top; 0 for none</span>
+            <input v-model="profile.afterHoursFee" inputmode="decimal" @input="touch">
+          </label>
           <label>Shop supplies <span class="opt">per job, 0 for none</span>
             <input v-model="profile.shopSupplies" inputmode="decimal" @input="touch">
           </label>
@@ -265,7 +268,8 @@ export default {
 
         <p class="note inline sub-head">Invoice</p>
         <div class="grid-2">
-          <label>Payment terms <input v-model="profile.terms" @input="touch"></label>
+          <label>Payment terms <span class="opt">default; a job can say otherwise</span>
+            <input v-model="profile.terms" @input="touch" placeholder="Due on receipt"></label>
           <label>Next invoice number
             <input v-model="profile.nextNumber" inputmode="numeric" @input="touch">
           </label>

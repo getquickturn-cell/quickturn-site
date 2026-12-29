@@ -13,7 +13,7 @@
 
 import { computed, onMounted, ref, watch } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { calc, money, num, pricesInProse, smsSegments } from '../core.js';
+import { calc, money, num, pricesInProse, smsSegments, termsOf } from '../core.js';
 import { renderInvoicePng } from '../render-invoice.js';
 import InvoicePaper from './InvoicePaper.js';
 import SourceMessages from './SourceMessages.js';
@@ -151,7 +151,7 @@ export default {
       // Only on the way open. `toggle` fires both ways, and reloading on close would spend a
       // round trip to update something nobody is looking at.
       onThread: (e) => { if (e.target.open) store.loadThread(); },
-      money, num, onPhotos, deletable, discard, priceInWork,
+      money, num, termsOf, onPhotos, deletable, discard, priceInWork,
       draftWithAI: () => store.draftWithAI(notes.value),
       touchDraft: store.touchDraft,
       addPart: store.addPart,
@@ -355,6 +355,20 @@ export default {
         <label class="check">
           <input type="checkbox" v-model="state.draft.roadCall" @change="touchDraft">
           Road call <span class="charge-math"><b>{{ money(profile.roadCallFee) }}</b></span>
+        </label>
+
+        <label v-if="num(profile.afterHoursFee) || state.draft.afterHours" class="check">
+          <input type="checkbox" v-model="state.draft.afterHours" @change="touchDraft">
+          After-hours / emergency call-out
+          <span class="charge-math"><b>{{ money(profile.afterHoursFee) }}</b></span>
+        </label>
+        <p v-if="state.draft.afterHours && !num(profile.afterHoursFee)" class="note">
+          This was an after-hours call, but {{ profile.businessName }} has no after-hours fee in
+          Settings, so nothing extra is charged.
+        </p>
+
+        <label class="charge-input">Payment terms
+          <input v-model="state.draft.terms" :placeholder="termsOf(profile, {})" @input="touchDraft">
         </label>
 
         <label v-if="num(profile.shopSupplies)" class="check">
