@@ -21,7 +21,7 @@ import {
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
   readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
   askableMissing, askSmsText, smsSegments, smsSafeName, LINK_TLDS, phoneClashes,
-  termsOf, dueDays, dueDateOf,
+  termsOf, dueDays, dueDateOf, taxLabel,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -757,7 +757,7 @@ test('csvFor() names the rate it actually charged on the tax line', () => {
   const taxRow = csvFor([{ number: 1001, job: j }], () => p)
     .split('\r\n').find((r) => r.includes('Sales Tax'));
   assert.ok(taxRow, 'there is a tax row');
-  assert.ok(taxRow.includes('Sales tax on parts (7.25%)'),
+  assert.ok(taxRow.includes('Sales tax (7.25% on parts)'),
     'the description says the rate, because QuickBooks will not be computing it');
   assert.ok(taxRow.includes('"N",""'), 'the tax line is not itself taxable');
 });
@@ -1252,4 +1252,16 @@ test('csvFor() writes the job\'s terms and the due date they give', () => {
     () => ({ ...RATES, terms: 'Due on receipt' }));
   const row = csv.split('\n')[1];
   assert.ok(row.includes('"12/29/2026","01/13/2027","Net 15"'), row);
+});
+
+test('taxLabor: labor is taxed with the parts when the mechanic\'s state taxes it', () => {
+  const p = { ...RATES, laborRate: 100, partsMarkup: 0, partsTax: 7.45 };
+  const j = job({ laborHours: 2, parts: [{ desc: 'Filter', qty: 1, cost: 50 }] });
+  assert.equal(calc(p, j).tax, 3.73, 'parts only: 7.45% of $50');
+  const t = calc({ ...p, taxLabor: true }, j);
+  assert.equal(t.tax, 18.63, '7.45% of $250');
+  assert.equal(t.lines.find((l) => l.kind === 'Labor').taxable, true);
+  assert.equal(taxLabel({ partsTax: 7.45, taxLabor: true }), 'Sales tax (7.45% on parts and labor)');
+  assert.equal(taxLabel({ partsTax: 7.25 }), 'Sales tax (7.25% on parts)');
+  assert.equal(blankProfile('x').taxLabor, false);
 });

@@ -9,7 +9,7 @@
 
 import { computed } from '../../vendor/vue.esm-browser.prod.js';
 import * as store from '../store.js';
-import { calc, money, num, termsOf } from '../core.js';
+import { calc, money, num, taxLabel, termsOf } from '../core.js';
 
 export default {
   setup() {
@@ -32,7 +32,7 @@ export default {
       state.draft.mileage && num(state.draft.mileage).toLocaleString('en-US') + ' mi',
     ].filter(Boolean).join('  ·  '));
 
-    return { state, profile, invoice, totals, money, num, termsOf, usDate, vehicle };
+    return { state, profile, invoice, totals, money, num, taxLabel, termsOf, usDate, vehicle };
   },
 
   template: `
@@ -80,7 +80,7 @@ export default {
         <tfoot>
           <tr><td colspan="3">Subtotal</td><td>{{ money(totals.subtotal) }}</td></tr>
           <tr v-if="totals.tax">
-            <td colspan="3">Sales tax ({{ num(profile.partsTax) }}% on parts)</td>
+            <td colspan="3">{{ taxLabel(profile) }}</td>
             <td>{{ money(totals.tax) }}</td>
           </tr>
           <tr class="paper-total"><td colspan="3">TOTAL DUE</td><td>{{ money(totals.total) }}</td></tr>

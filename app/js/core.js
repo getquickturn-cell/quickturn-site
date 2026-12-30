@@ -145,6 +145,8 @@ export const blankProfile = (id) => ({
   // from a number on none of them reaches nobody, and the job is lost.
   textFrom: '', textFrom2: '', textFrom3: '',
   laborRate: 125, driveRate: 90, roadCallFee: 150, afterHoursFee: 0, partsMarkup: 25, partsTax: 7.25,
+  // Some states tax repair labor as well as parts (Utah, for one). Off by default: parts only.
+  taxLabor: false,
   /**
    * Whether sales tax is switched on in THIS mechanic's QuickBooks: '' unknown, 'on', 'off'.
    *
@@ -233,7 +235,7 @@ export function calc(p, j) {
 
   if (laborHours) lines.push({
     tag: 'LABOR', kind: 'Labor', desc: 'Labor', qty: laborHours, unit: 'hr',
-    rate: num(p.laborRate), amount: cents(laborHours * num(p.laborRate)), taxable: false,
+    rate: num(p.laborRate), amount: cents(laborHours * num(p.laborRate)), taxable: !!p.taxLabor,
   });
 
   if (driveHours) lines.push({
@@ -296,9 +298,15 @@ export function calc(p, j) {
   }
 
   const subtotal = cents(lines.reduce((sum, l) => sum + l.amount, 0));
-  const tax = cents(partsTotal * num(p.partsTax) / 100);
+  // Tax every line marked taxable: the parts, plus labor for a mechanic whose state taxes it.
+  const taxed = lines.reduce((sum, l) => sum + (l.taxable ? l.amount : 0), 0);
+  const tax = cents(taxed * num(p.partsTax) / 100);
   return { lines, subtotal, tax, total: cents(subtotal + tax), partsTotal };
 }
+
+/** The tax line's label: "Sales tax (7.45% on parts and labor)". */
+export const taxLabel = (p) =>
+  `Sales tax (${num(p && p.partsTax)}% on ${p && p.taxLabor ? 'parts and labor' : 'parts'})`;
 
 /**
  * Money written into prose instead of billed as a line.
@@ -782,7 +790,7 @@ export function csvFor(invoices, profileFor) {
     // what the commercial QuickBooks integrations do for the same reason. The consequence, which
     // the mechanic has to be told: QuickBooks will not file this tax for them, so the Utah
     // return comes off this line and not off the Sales Tax Center.
-    if (tax) row('Sales Tax', `Sales tax on parts (${num(p.partsTax)}%)`, 1, tax, tax, false);
+    if (tax) row('Sales Tax', taxLabel(p), 1, tax, tax, false);
   }
   return rows.join('\r\n');
 }

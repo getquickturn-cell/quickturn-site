@@ -247,8 +247,12 @@ export default {
           <label>Parts markup <span class="opt">% they add to their cost</span>
             <input v-model="profile.partsMarkup" inputmode="decimal" @input="touch">
           </label>
-          <label>Sales tax <span class="opt">% on parts only</span>
+          <label>Sales tax <span class="opt">% on parts, and labor if checked below</span>
             <input v-model="profile.partsTax" inputmode="decimal" @input="touch">
+          </label>
+          <label class="check">
+            <input type="checkbox" v-model="profile.taxLabor" @change="touch">
+            Charge sales tax on labor too <span class="opt">some states tax repair labor</span>
           </label>
           <!-- Not about what we charge -- about what their invoice email tells them to do with
                the CSV. QuickBooks refuses to import an invoice CSV while sales tax is on, so

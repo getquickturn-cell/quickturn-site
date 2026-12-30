@@ -10,7 +10,7 @@
  * measuring pass to drift out of sync with the first.
  */
 
-import { calc, money, num, termsOf } from './core.js';
+import { calc, money, num, taxLabel, termsOf } from './core.js';
 
 /*
  * Sized so the text is legible when a phone shows the whole image at once.
@@ -236,7 +236,7 @@ function layout(ctx, p, invoice, totals, paint) {
   totalRow('Subtotal', money(totals.subtotal), 24, 400, MUTED);
   y += 34;
   if (totals.tax) {
-    totalRow(`Sales tax (${num(p.partsTax)}% on parts)`, money(totals.tax), 24, 400, MUTED);
+    totalRow(taxLabel(p), money(totals.tax), 24, 400, MUTED);
     y += 34;
   }
   y += 6;
