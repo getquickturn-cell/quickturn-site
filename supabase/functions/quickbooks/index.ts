@@ -25,7 +25,7 @@
 // Prices come from the same calc() the app and the invoice image use, so QuickBooks gets the
 // exact lines the customer saw. Pinned to a commit: a deploy from the dashboard editor cannot
 // reach files outside this function's folder.
-import { calc, dueDays, num, termsOf } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/46f7d2e633cafa1a345ed1b3e87966864cbe179a/app/js/core.js";
+import { calc, dueDays, num, taxLabel, termsOf } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/23d933406734b2dd0483b9aa416a211b524cfb0c/app/js/core.js";
 
 function secret(...names: string[]): string {
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -382,7 +382,7 @@ async function pushInvoice(invoiceId: string) {
         ItemRef: { value: await itemFor(c, l.kind, cache) },
         Qty: l.qty,
         UnitPrice: l.rate,
-        // Only parts are taxable in QuickTurn. QuickBooks' own sales tax engine works out the
+        // Parts are taxable in QuickTurn, and labor too when the mechanic set taxLabor. QuickBooks' own sales tax engine works out the
         // rate from the customer's address, so the total can differ a little from ours -- the
         // difference is recorded below rather than hidden.
         // With no tax to charge (rate 0%), nothing is marked taxable, or automated sales tax
@@ -398,7 +398,7 @@ async function pushInvoice(invoiceId: string) {
     Line.push({
       DetailType: "SalesItemLineDetail",
       Amount: totals.tax,
-      Description: `Sales tax on parts (${num(p.partsTax)}%)`,
+      Description: taxLabel(p),
       SalesItemLineDetail: { ItemRef: { value: await itemFor(c, "Sales Tax", cache) }, Qty: 1, UnitPrice: totals.tax },
     });
   }
