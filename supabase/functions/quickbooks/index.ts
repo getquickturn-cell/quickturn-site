@@ -598,7 +598,14 @@ Deno.serve(async (req) => {
         const codes = (await query(c, "select * from TaxCode"))?.QueryResponse?.TaxCode ?? [];
         const rates = (await query(c, "select * from TaxRate"))?.QueryResponse?.TaxRate ?? [];
         const theirs = sync?.qbo_id ? (await qbo(c, "GET", `invoice/${sync.qbo_id}`)).Invoice : null;
-        return json({ ok: true, taxPrefs: prefs?.Preferences?.TaxPrefs, partsTax: mech?.data?.partsTax, ours, theirs, codes, rates });
+        // Optional: one of the mechanic's own invoices (by its number in QuickBooks), to compare
+        // how they lay an invoice out with how QuickTurn's arrives. Still read-only.
+        const docNumber = String(body.compareDocNumber ?? "").replace(/'/g, "");
+        const own = docNumber
+          ? (await query(c, `select * from Invoice where DocNumber = '${docNumber}'`))?.QueryResponse?.Invoice?.[0] ?? null
+          : null;
+        return json({ ok: true, taxPrefs: prefs?.Preferences?.TaxPrefs, salesPrefs: prefs?.Preferences?.SalesFormsPrefs,
+          partsTax: mech?.data?.partsTax, ours, theirs, own, codes, rates });
       } catch (e) {
         if (e instanceof ReconnectNeeded) return json({ error: e.message, reconnect: true }, 409);
         if (e instanceof NeedsFix) return json({ error: e.message }, 422);
