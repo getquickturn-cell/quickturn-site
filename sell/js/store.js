@@ -83,9 +83,12 @@ export function init() {
     const was = state.signedIn;
     state.signedIn = cloud.signedIn();
     if (was && !state.signedIn) {
+      loadSeq += 1;
+      state.loading = false;
       state.me = null;
       state.loaded = false;
       state.queues = { new: [], fu: [] };
+      clearAdjust();
     }
   });
 }
@@ -137,8 +140,18 @@ export function signOut() {
   state.todayCount = 0;
   state.canUndo = false;
   state.msg = { text: '', err: false };
+  loadSeq += 1;
+  state.loading = false;
+  attempt = null;
+  clearAdjust();
   savedAt.clear();
   resetForm();
+}
+
+/** The Undo count adjustment belongs to whoever made it: the next person on this phone starts at zero. */
+function clearAdjust() {
+  state.countAdjust = 0;
+  try { localStorage.removeItem(ADJUST_KEY); } catch { /* private mode */ }
 }
 
 export const email = () => cloud.sessionEmail();
@@ -174,11 +187,17 @@ const recentlySaved = (id) => {
   return false;
 };
 
+/** Bumped on sign-out, so a queue reply that was in flight for the last person is thrown away. */
+let loadSeq = 0;
+
 export async function loadQueue({ force = false, background = false } = {}) {
   if (state.loading) return;
   state.loading = true;
   if (!background) state.loadError = '';
+  const seq = loadSeq;
   const r = await cloud.call('queue', { force });
+  // A reply for whoever was signed in before: dropped, and it no longer holds the loading flag.
+  if (seq !== loadSeq) return;
   state.loading = false;
 
   if (!r.ok) {
@@ -275,7 +294,12 @@ export async function save() {
   state.saving = true;
   state.msg = { text: 'Saving…', err: false };
 
+  // One id per try at saving this lead, kept through retries: if a try reached Notion and only
+  // its answer was lost, the server recognises the retry and says so instead of saving twice.
+  if (!attempt || attempt.pageId !== lead.pageId) attempt = { pageId: lead.pageId, id: newAttemptId() };
+
   const r = await cloud.call('save', {
+    attemptId: attempt.id,
     pageId: lead.pageId,
     outcome: state.picked,
     notes: state.form.notes,
@@ -287,9 +311,10 @@ export async function save() {
   // Already saved a moment ago: the earlier tap (or the one whose answer the signal dropped)
   // went through. Saving again would double the note, so move on as if this one had.
   if (r.status === 409) {
+    attempt = null;
     removeSaved(lead);
     resetForm();
-    state.msg = { text: `${lead.business || 'That lead'} was already saved. On to the next one.`, err: false };
+    state.msg = { text: `${lead.business || 'That lead'} was already saved. On to the next one.`, err: false, where: 'top' };
     return 'saved';
   }
 
@@ -307,6 +332,7 @@ export async function save() {
     return 'failed';
   }
 
+  attempt = null;
   removeSaved(lead);
   if (typeof r.data.todayCount === 'number') state.todayCount = r.data.todayCount;
   else state.todayCount += 1;
@@ -314,8 +340,16 @@ export async function save() {
   resetForm();
   const m = savedMessage(r.data);
   if (callsToday() === goal()) m.text += ` That's ${goal()}! Goal hit.`;
-  state.msg = m;
+  // At the top, where the next lead starts, even when the calendar or the alert failed:
+  // the call itself saved, and the rep is looking at the top of the next card.
+  state.msg = { ...m, where: 'top' };
   return 'saved';
+}
+
+let attempt = null;
+function newAttemptId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 /** Take a saved lead out of both queues, and remember it so no in-flight refresh brings it back. */

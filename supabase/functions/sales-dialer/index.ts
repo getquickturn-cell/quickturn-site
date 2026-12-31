@@ -195,13 +195,27 @@ async function notion(path: string, opts: { method?: string; body?: unknown } = 
 
 /** The Call Tracker's schema, kept for ten minutes per function instance. */
 let schemaCache: { at: number; schema: any } | null = null;
-async function schema(): Promise<any> {
-  if (schemaCache && Date.now() - schemaCache.at < 10 * 60_000) return schemaCache.schema;
+async function schema(force = false): Promise<any> {
+  if (!force && schemaCache && Date.now() - schemaCache.at < 10 * 60_000) return schemaCache.schema;
   const s = await notion(`data_sources/${DATA_SOURCE()}`);
   schemaCache = { at: Date.now(), schema: s };
   return s;
 }
 const types = async (): Promise<Record<string, string>> => typesOf(await schema()) as Record<string, string>;
+
+/**
+ * Whether a name can be filtered on in Assigned To. An option added in Notion a minute ago is not
+ * in a cached schema yet, so a miss is checked again against a fresh one before it counts. A column
+ * that is not a select (people, text) has no option list, so every name passes.
+ */
+async function isAssignee(name: string): Promise<boolean> {
+  const has = (s: any) => {
+    const prop = s?.properties?.[FIELDS.assignedTo];
+    if (!prop || !["select", "multi_select", "status"].includes(prop.type)) return true;
+    return optionsOf(prop).includes(name);
+  };
+  return has(await schema()) || has(await schema(true));
+}
 
 /** Every page a filter matches, up to `max`. */
 async function queryAll(filter: unknown, max: number, sorts?: unknown[]): Promise<{ pages: any[]; complete: boolean }> {
@@ -273,7 +287,7 @@ async function syncRep(name: string, force = false): Promise<{ ran: boolean; err
     // A name that is not an Assigned To option has no leads by definition -- and asking Notion
     // anyway is an error ("select option not found"), not an empty list. An admin like Koby,
     // who need not be an option, would otherwise see "Can't load your leads" instead of none.
-    if (!optionsOf((await schema()).properties?.[FIELDS.assignedTo]).includes(name)) {
+    if (!(await isAssignee(name))) {
       await db(`sales_leads?assigned_to=${eq(name)}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
       await db(`sales_sync?assigned_to=${eq(name)}`, {
         method: "PATCH", headers: { Prefer: "return=minimal" },
@@ -413,12 +427,11 @@ async function save(rep: Rep, body: Record<string, unknown>) {
   const plan: any = planSave({ input: body, lead: live, today: day, rep: rep.name });
   if (plan.error) throw new Refusal(400, plan.error);
 
-  const updated = await notion(`pages/${pageId}`, { method: "PATCH", body: { properties: savePatch(plan, await types()) } });
-  const after = leadFromPage(updated);
-  await upsertLeads([leadRow(after, new Date().toISOString())]).catch((e) => console.error("Cache update failed", String(e)));
-
-  // The call log. Notion has saved by now, so a failure here is logged but does not tell the rep
-  // the save failed -- that would make them save again and double the note.
+  // The call log row goes in first, as a claim on this attempt. The phone sends the same
+  // attempt id on every retry of one save, so a retry whose first try did reach Notion (the reply
+  // was what got lost) hits the unique index here and is told it saved, instead of adding the
+  // note a second time. If Notion then refuses, the claim is taken back so a retry can run.
+  const attemptId = typeof body.attemptId === "string" && /^[\w-]{8,64}$/.test(body.attemptId) ? body.attemptId : null;
   let callId: number | null = null;
   try {
     const rows = await db("sales_calls", {
@@ -426,13 +439,25 @@ async function save(rep: Rep, body: Record<string, unknown>) {
       body: JSON.stringify({
         call_date: day, rep_id: rep.user_id, rep_name: rep.name, page_id: pageId, business: live.business,
         outcome: plan.outcome, status_saved: plan.status, notes: plan.note || null,
-        follow_up: plan.followUp, follow_up_time: plan.followUpTime,
+        follow_up: plan.followUp, follow_up_time: plan.followUpTime, attempt_id: attemptId,
       }),
     });
     callId = rows?.[0]?.id ?? null;
   } catch (err) {
+    if (/409|23505/.test(String(err))) throw new Refusal(409, "That call was already saved.");
+    // Any other failure only costs the log line; it must not stop the save to Notion.
     console.error("Call log insert failed", pageId, String(err));
   }
+
+  let updated: any;
+  try {
+    updated = await notion(`pages/${pageId}`, { method: "PATCH", body: { properties: savePatch(plan, await types()) } });
+  } catch (err) {
+    if (callId) await db(`sales_calls?id=eq.${callId}`, { method: "DELETE", headers: { Prefer: "return=minimal" } }).catch(() => {});
+    throw err;
+  }
+  const after = leadFromPage(updated);
+  await upsertLeads([leadRow(after, new Date().toISOString())]).catch((e) => console.error("Cache update failed", String(e)));
 
   const [calendar, alert] = await Promise.all([
     plan.calendar ? addToCalendar(live, plan, rep.name) : Promise.resolve(null),
@@ -821,8 +846,8 @@ async function repAdd(rep: Rep, body: Record<string, unknown>) {
   if (!/^\S+@\S+\.\S+$/.test(email)) throw new Refusal(400, "Enter the rep's email.");
   if (!NAME.test(name)) throw new Refusal(400, "Enter the rep's name as it appears in Assigned To.");
 
-  const assignees = optionsOf((await schema()).properties?.[FIELDS.assignedTo]);
-  if (role === "rep" && !assignees.includes(name)) {
+  if (role === "rep" && !(await isAssignee(name))) {
+    const assignees = optionsOf((await schema()).properties?.[FIELDS.assignedTo]);
     throw new Refusal(400, `"${name}" isn't an Assigned To option in the Call Tracker. Add it there first (it's ${assignees.join(", ") || "empty"} today).`);
   }
   // Two plain eq() lookups rather than one or=(...) filter: an email may legally contain the

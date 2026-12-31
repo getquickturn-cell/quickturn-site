@@ -92,6 +92,7 @@ export function planSave({ input, lead, today, rep }) {
 
   const picked = input.followUp ? String(input.followUp) : '';
   if (picked && !isYmd(picked)) return { error: 'That follow-up date is not a real date.' };
+  if (picked && picked < today) return { error: 'That follow-up date has already passed. Pick today or later.' };
   const time = input.followUpTime ? String(input.followUpTime) : '';
   if (time && !isTime(time)) return { error: 'That follow-up time is not a real time.' };
   if (time && !picked) return { error: 'Pick a follow-up date to go with the time.' };

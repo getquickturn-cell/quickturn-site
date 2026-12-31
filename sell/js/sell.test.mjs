@@ -451,9 +451,12 @@ test('a good save confirms what landed, counts it, and moves to the next lead wi
     calendar: { ok: true }, alert: { ok: true }, todayCount: 4,
   }]);
   await store.save();
-  assert.deepEqual(calls[0].body, {
+  const { attemptId, ...sent } = calls[0].body;
+  assert.match(attemptId, /^[\w-]{8,64}$/, 'the server accepts this attempt id');
+  assert.deepEqual(sent, {
     action: 'save', pageId: 'p1', outcome: 'Interested', notes: 'talked to Bob', followUp: '2027-01-02', followUpTime: '15:30',
   });
+  assert.equal(store.state.msg.where, 'top');
   assert.equal(store.current().pageId, 'p2');
   assert.equal(store.state.form.notes, '');
   assert.equal(store.state.picked, null);
@@ -526,6 +529,58 @@ test('an undo from yesterday does not carry into today', async () => {
   assert.equal(store.callsToday(), 0);
 });
 
+test('a retry of one save sends the same attempt id; the next lead gets a new one', async () => {
+  onLead();
+  const calls = serve(() => [0, { error: 'No answer.' }]);
+  globalThis.fetch = async (url, opts) => { calls.push({ body: JSON.parse(opts.body) }); throw new TypeError('network'); };
+  await store.save();
+  await store.save();
+  assert.equal(calls[0].body.attemptId, calls[1].body.attemptId);
+  const ok = serve(() => [200, { ok: true, saved: { business: 'Smith Diesel', status: 'Interested' }, todayCount: 4 }]);
+  await store.save();
+  assert.equal(ok[0].body.attemptId, calls[0].body.attemptId);
+  store.pick('Interested');
+  await store.save();
+  assert.equal(ok[1].body.pageId, 'p2');
+  assert.notEqual(ok[1].body.attemptId, ok[0].body.attemptId);
+});
+
+test('a save that worked but whose calendar failed still shows at the top', async () => {
+  onLead();
+  serve(() => [200, { ok: true, saved: { business: 'Smith Diesel', status: 'Call back', followUp: '2027-01-02' }, calendar: { ok: false, error: 'Calendar said no. Add it by hand.' }, todayCount: 4 }]);
+  assert.equal(await store.save(), 'saved');
+  assert.equal(store.state.msg.err, true);
+  assert.equal(store.state.msg.where, 'top');
+});
+
+test('a failed save shows its reason by the button, not at the top', async () => {
+  onLead();
+  serve(() => [502, { error: 'Notion said: nope' }]);
+  await store.save();
+  assert.notEqual(store.state.msg.where, 'top');
+});
+
+test('a follow-up date in the past is refused', () => {
+  const r = rules.planSave({ input: { outcome: 'Call back', followUp: '2026-12-30' }, lead: { notes: '' }, today: '2026-12-31', rep: 'Trevor' });
+  assert.match(r.error, /already passed/);
+  const ok = rules.planSave({ input: { outcome: 'Call back', followUp: '2026-12-31' }, lead: { notes: '' }, today: '2026-12-31', rep: 'Trevor' });
+  assert.equal(ok.error, undefined);
+});
+
+test('a queue reply for the last person is dropped after a sign-out', async () => {
+  onLead();
+  let answer;
+  globalThis.fetch = (url, opts) => new Promise((res) => { answer = () => res({ ok: true, status: 200, json: async () => ({ new: [{ pageId: 'old' }], followUps: [], today: store.state.today }) }); });
+  const pending = store.loadQueue({ force: true });
+  while (!answer) await new Promise((r) => setTimeout(r, 0));
+  store.signOut();
+  assert.equal(store.state.loading, false, 'the next rep can load straight away');
+  answer();
+  await pending;
+  assert.deepEqual(store.state.queues.new, []);
+  assert.equal(store.state.loaded, false);
+});
+
 test('signing out leaves nothing of the last rep on screen', () => {
   onLead();
   store.signOut();
@@ -533,4 +588,13 @@ test('signing out leaves nothing of the last rep on screen', () => {
   assert.equal(store.state.me, null);
   assert.equal(store.state.form.notes, '');
   assert.equal(store.state.msg.text, '');
+});
+
+test('signing out clears the Undo adjustment for the next person on the phone', () => {
+  onLead();
+  store.state.countAdjust = -2;
+  localStorage.setItem('qt_sales_adjust_v2', JSON.stringify({ date: store.state.today, n: -2 }));
+  store.signOut();
+  assert.equal(store.state.countAdjust, 0);
+  assert.equal(localStorage.getItem('qt_sales_adjust_v2'), null);
 });

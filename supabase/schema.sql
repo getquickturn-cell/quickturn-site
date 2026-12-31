@@ -607,6 +607,13 @@ create table if not exists public.sales_calls (
   alert_error  text
 );
 create index if not exists sales_calls_rep_day_idx on public.sales_calls (rep_name, call_date desc);
+
+-- One id per Save & next attempt, made by the phone and kept across its retries. Unique, and the
+-- row is written BEFORE Notion is touched, so a second tap -- or a retry after the signal dropped
+-- with the first save already through -- fails here instead of adding the note line twice,
+-- counting the call twice, and sending Danny a second alert.
+alter table public.sales_calls add column if not exists attempt_id text;
+create unique index if not exists sales_calls_attempt_idx on public.sales_calls (attempt_id);
 create index if not exists sales_calls_page_idx on public.sales_calls (page_id);
 alter table public.sales_calls enable row level security;
 

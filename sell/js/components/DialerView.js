@@ -86,7 +86,8 @@ export default {
 
     return {
       state, lead, skipped, saveNext, reload, clearFollowUp,
-      today: computed(() => localYmd()),
+      // The server's day (Mountain), the same one it checks a picked date against.
+      today: computed(() => state.today || localYmd()),
       callLabel: computed(() => (lead.value ? `Call ${lead.value.business || 'this lead'} at ${fmtPhone(lead.value.phone)}` : '')),
       backToStart: store.backToStart, count, goal, pct, total, place, past, position, saveLabel, emptyTitle, emptyBody,
       copied, copy, outcomes: OUTCOMES, fmtPhone, telHref,
@@ -122,7 +123,7 @@ export default {
 
       <!-- A good save is confirmed up here, where the screen scrolls to. A failure stays down by
            the button, where the rep still is. -->
-      <p v-if="state.msg.text && !state.msg.err && !state.saving" class="save-msg" role="status" aria-live="polite">{{ state.msg.text }}</p>
+      <p v-if="state.msg.text && state.msg.where === 'top' && !state.saving" class="save-msg" :class="{ err: state.msg.err }" role="status" aria-live="polite">{{ state.msg.text }}</p>
 
       <p v-if="state.warning" class="note warn">{{ state.warning }} Showing the last copy of your leads.</p>
 
@@ -209,7 +210,7 @@ export default {
         </div>
       </section>
 
-      <p v-if="state.msg.text && (state.msg.err || state.saving)" class="save-msg" :class="{ err: state.msg.err }" role="status" aria-live="polite">{{ state.msg.text }}</p>
+      <p v-if="state.msg.text && (state.msg.where !== 'top' || state.saving)" class="save-msg" :class="{ err: state.msg.err }" role="status" aria-live="polite">{{ state.msg.text }}</p>
     </div>
   `,
 };
