@@ -21,7 +21,7 @@ import {
   ageLabel, waitLevel, WAIT_WARN_MS, WAIT_LATE_MS,
   readSettings, blankSettings, alertNumbers, missingFields, invoiceSmsText,
   askableMissing, askSmsText, smsSegments, smsSafeName, LINK_TLDS, phoneClashes,
-  termsOf, dueDays, dueDateOf, taxLabel,
+  termsOf, dueDays, dueDateOf, taxLabel, workWriteUp,
 } from './core.js';
 
 // The Edge Functions' own copy of the missing-field rules. Imported here purely so the two can
@@ -1264,4 +1264,28 @@ test('taxLabor: labor is taxed with the parts when the mechanic\'s state taxes i
   assert.equal(taxLabel({ partsTax: 7.45, taxLabor: true }), 'Sales tax (7.45% on parts and labor)');
   assert.equal(taxLabel({ partsTax: 7.25 }), 'Sales tax (7.25% on parts)');
   assert.equal(blankProfile('x').taxLabor, false);
+});
+
+test('invoice style: their line names, the work on the labor line, parts on one line (RF Repair)', () => {
+  const p = { ...RATES, laborRate: 115, partsMarkup: 0, partsTax: 7.45, taxLabor: true,
+    laborItem: 'Repair', partsItem: 'Parts', workOnLabor: true, lumpParts: true };
+  const j = job({ unit: '004', laborHours: 14.25, work: 'Install new axle\nAdd axle oil',
+    parts: [{ desc: 'Brake pads', qty: 2, cost: 50 }, { desc: 'Axle oil', qty: 1, cost: 30 },
+      { desc: 'Batteries', qty: 2, cost: 0, customerSupplied: true }] });
+  const t = calc(p, j);
+  assert.deepEqual(t.lines.map((l) => [l.kind, l.amount, l.taxable]),
+    [['Repair', 1638.75, true], ['Parts', 130, true]]);
+  assert.equal(t.lines[0].desc, 'Unit 004:\n\nInstall new axle\nAdd axle oil');
+  assert.equal(t.lines[1].desc, 'Brake pads (x2)\nAxle oil\nBatteries \u2014 customer supplied (x2)');
+  assert.equal(t.tax, 131.77, '7.45% of 1768.75');
+  assert.equal(workWriteUp({ unit: '14', work: 'Fixed it' }), 'Unit 14:\n\nFixed it');
+  assert.equal(workWriteUp({ work: 'Fixed it' }), 'Fixed it');
+});
+
+test('invoice style defaults keep QuickTurn\'s original layout', () => {
+  const t = calc(RATES, job({ laborHours: 1, parts: [{ desc: 'A', cost: 10 }, { desc: 'B', cost: 10 }] }));
+  assert.deepEqual(t.lines.map((l) => l.kind), ['Labor', 'Parts', 'Parts']);
+  assert.equal(t.lines[0].desc, 'Labor');
+  const b = blankProfile('x');
+  assert.deepEqual([b.laborItem, b.partsItem, b.workOnLabor, b.lumpParts], ['Labor', 'Parts', false, false]);
 });

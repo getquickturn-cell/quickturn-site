@@ -254,6 +254,26 @@ export default {
             <input type="checkbox" v-model="profile.taxLabor" @change="touch">
             Charge sales tax on labor too <span class="opt">some states tax repair labor</span>
           </label>
+        </div>
+
+        <!-- Their invoices, their way: copied from one of their own invoices at setup, so the
+             bookkeeper sees the layout they already use, not QuickTurn's. -->
+        <p class="note inline sub-head">Invoice style <span class="opt">match how their own invoices look</span></p>
+        <div class="grid-2">
+          <label>Labor line name <span class="opt">their product/service, e.g. Repair</span>
+            <input v-model="profile.laborItem" @input="touch" placeholder="Labor">
+          </label>
+          <label>Parts line name <span class="opt">e.g. Parts</span>
+            <input v-model="profile.partsItem" @input="touch" placeholder="Parts">
+          </label>
+          <label class="check">
+            <input type="checkbox" v-model="profile.workOnLabor" @change="touch">
+            Write the work done on the labor line
+          </label>
+          <label class="check">
+            <input type="checkbox" v-model="profile.lumpParts" @change="touch">
+            All parts on one line <span class="opt">instead of a line per part</span>
+          </label>
           <!-- Not about what we charge -- about what their invoice email tells them to do with
                the CSV. QuickBooks refuses to import an invoice CSV while sales tax is on, so
                the two answers need opposite instructions. -->

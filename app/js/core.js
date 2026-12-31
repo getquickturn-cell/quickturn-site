@@ -147,6 +147,13 @@ export const blankProfile = (id) => ({
   laborRate: 125, driveRate: 90, roadCallFee: 150, afterHoursFee: 0, partsMarkup: 25, partsTax: 7.25,
   // Some states tax repair labor as well as parts (Utah, for one). Off by default: parts only.
   taxLabor: false,
+  // How this mechanic's own invoices are laid out, so QuickTurn's look like theirs (Dec 2026, after
+  // RF Repair's bookkeeper found ours unrecognisable). Defaults keep QuickTurn's original layout.
+  //   laborItem / partsItem  the product/service names their invoices use ("Repair", "Parts");
+  //                          QuickBooks lines go to the item of that name, so use theirs exactly.
+  //   workOnLabor            the write-up of the work goes in the labor line's description.
+  //   lumpParts              all parts as one line listing what went in, not a line per part.
+  laborItem: 'Labor', partsItem: 'Parts', workOnLabor: false, lumpParts: false,
   /**
    * Whether sales tax is switched on in THIS mechanic's QuickBooks: '' unknown, 'on', 'off'.
    *
@@ -233,8 +240,11 @@ export function calc(p, j) {
   const laborHours = num(j.laborHours);
   const driveHours = num(j.driveHours);
 
+  const laborName = String(p.laborItem || '').trim() || 'Labor';
+  const partsName = String(p.partsItem || '').trim() || 'Parts';
   if (laborHours) lines.push({
-    tag: 'LABOR', kind: 'Labor', desc: 'Labor', qty: laborHours, unit: 'hr',
+    tag: 'LABOR', kind: laborName,
+    desc: (p.workOnLabor && workWriteUp(j)) || laborName, qty: laborHours, unit: 'hr',
     rate: num(p.laborRate), amount: cents(laborHours * num(p.laborRate)), taxable: !!p.taxLabor,
   });
 
@@ -269,7 +279,7 @@ export function calc(p, j) {
     // No markup and no tax either, since the mechanic never bought it to resell.
     if (part.customerSupplied) {
       lines.push({
-        tag: 'PARTS', kind: 'Parts', desc: (part.desc || 'Part') + ' \u2014 customer supplied',
+        tag: 'PARTS', kind: partsName, desc: (part.desc || 'Part') + ' \u2014 customer supplied',
         qty, unit: '', rate: 0, amount: 0, taxable: false,
       });
       continue;
@@ -279,9 +289,26 @@ export function calc(p, j) {
     const amount = cents(qty * each);
     partsTotal = cents(partsTotal + amount);
     lines.push({
-      tag: 'PARTS', kind: 'Parts', desc: part.desc || 'Part', qty, unit: '',
+      tag: 'PARTS', kind: partsName, desc: part.desc || 'Part', qty, unit: '',
       rate: each, amount, taxable: true,
     });
+  }
+
+  // One parts line for mechanics who bill parts that way: what went in, one per line of the
+  // description, with the customer's own parts named but not charged.
+  if (p.lumpParts) {
+    const parts = lines.filter((l) => l.tag === 'PARTS');
+    if (parts.length > 1) {
+      const desc = parts.map((l) => (l.qty > 1 ? `${l.desc} (x${l.qty})` : l.desc)).join('\n');
+      const at = lines.indexOf(parts[0]);
+      const rest = lines.filter((l) => l.tag !== 'PARTS');
+      rest.splice(at, 0, {
+        tag: 'PARTS', kind: partsName, desc, qty: 1, unit: '', rate: partsTotal, amount: partsTotal,
+        taxable: partsTotal > 0,
+      });
+      lines.length = 0;
+      lines.push(...rest);
+    }
   }
 
   if (j.includeSupplies && num(p.shopSupplies)) lines.push({
@@ -302,6 +329,17 @@ export function calc(p, j) {
   const taxed = lines.reduce((sum, l) => sum + (l.taxable ? l.amount : 0), 0);
   const tax = cents(taxed * num(p.partsTax) / 100);
   return { lines, subtotal, tax, total: cents(subtotal + tax), partsTotal };
+}
+
+/**
+ * The work write-up for a labor line, the way mechanics who put it there write it:
+ * "Unit 14:" (or the truck's name) on its own line, then the work.
+ */
+export function workWriteUp(j) {
+  const work = String((j && j.work) || '').trim();
+  if (!work) return '';
+  const unit = String((j && j.unit) || '').trim();
+  return unit ? `${/^\d+$/.test(unit) ? 'Unit ' + unit : unit}:\n\n${work}` : work;
 }
 
 /** The tax line's label: "Sales tax (7.45% on parts and labor)". */
