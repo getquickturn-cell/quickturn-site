@@ -25,7 +25,7 @@
 // Prices come from the same calc() the app and the invoice image use, so QuickBooks gets the
 // exact lines the customer saw. Pinned to a commit: a deploy from the dashboard editor cannot
 // reach files outside this function's folder.
-import { calc, dueDays, num, taxLabel, termsOf } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/23d933406734b2dd0483b9aa416a211b524cfb0c/app/js/core.js";
+import { calc, dueDays, num, taxLabel, termsOf } from "https://raw.githubusercontent.com/getquickturn-cell/quickturn-site/4538ccbc7ffe572e68b3271513008e04fa542045/app/js/core.js";
 
 function secret(...names: string[]): string {
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -430,7 +430,9 @@ async function pushInvoice(invoiceId: string) {
     d.setUTCDate(d.getUTCDate() + days);
     dueDate = d.toISOString().slice(0, 10);
   }
-  const memo = [job.po ? `PO ${job.po}` : "", job.unit ? `Unit ${job.unit}` : "", job.vehicle ? String(job.vehicle) : "", job.work ? String(job.work) : ""]
+  // With the write-up already on the labor line (their style), the memo doesn't repeat it.
+  const onLabor = !!p.workOnLabor;
+  const memo = [job.po ? `PO ${job.po}` : "", job.unit && !onLabor ? `Unit ${job.unit}` : "", job.vehicle ? String(job.vehicle) : "", job.work && !onLabor ? String(job.work) : ""]
     .filter(Boolean).join(" · ").slice(0, 1000);
   const body: Record<string, unknown> = {
     CustomerRef: { value: customerId },
