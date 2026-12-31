@@ -597,7 +597,8 @@ Deno.serve(async (req) => {
         const prefs = await qbo(c, "GET", "preferences");
         const codes = (await query(c, "select * from TaxCode"))?.QueryResponse?.TaxCode ?? [];
         const rates = (await query(c, "select * from TaxRate"))?.QueryResponse?.TaxRate ?? [];
-        const theirs = sync?.qbo_id ? (await qbo(c, "GET", `invoice/${sync.qbo_id}`)).Invoice : null;
+        // The synced invoice may since have been deleted in QuickBooks; still show the rest.
+        const theirs = sync?.qbo_id ? (await qbo(c, "GET", `invoice/${sync.qbo_id}`).catch(() => null))?.Invoice ?? null : null;
         // Optional: one of the mechanic's own invoices (by its number in QuickBooks), to compare
         // how they lay an invoice out with how QuickTurn's arrives. Still read-only.
         const docNumber = String(body.compareDocNumber ?? "").replace(/'/g, "");
