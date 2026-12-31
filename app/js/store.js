@@ -302,7 +302,9 @@ export function nextNumber() {
   const used = state.invoices
     .filter((i) => i.profileId === p.id)
     .map((i) => num(i.number));
-  return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), 0) || 1001;
+  // Past their highest QuickBooks number too, when it's known: invoices made there by hand.
+  const qb = num(state.qbNumbers[p.id]?.highest);
+  return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), qb ? qb + 1 : 0, 0) || 1001;
 }
 
 /**
@@ -1505,6 +1507,7 @@ export async function textInvoiceToMechanic(renderPng) {
     // A null answer means the database could not be reached, and the browser-side number stands.
     // That is exactly what shipped before this existed, so the worst case here is the old
     // behaviour rather than a send that does not happen.
+    await clearOfQuickBooks(p, inv);
     const reserved = await cloud.reserveInvoiceNumber(p.id, inv.id, inv.number);
     if (reserved && reserved !== inv.number) {
       console.warn(`Invoice number ${inv.number} was already taken; using ${reserved}`);
@@ -1754,6 +1757,34 @@ export async function disconnectQuickBooks(mechanicId) {
   }
 }
 
+/**
+ * Skip past invoice numbers the mechanic (or their bookkeeper) used by hand in QuickBooks.
+ *
+ * A bookkeeper who makes one invoice in twenty herself takes the number QuickTurn was about to
+ * use. Just before an invoice gets its final number -- before the image a customer keeps is drawn,
+ * or before it goes into QuickBooks -- read their highest number again and move past it.
+ * Never renumbers an invoice a customer already has, or one already in QuickBooks.
+ */
+async function clearOfQuickBooks(p, inv) {
+  if (!qbConnected(p.id) || inv.status === 'Sent') return;
+  try {
+    await loadQbSync(inv.id);
+    if (state.qbSync[inv.id]) return;
+    await loadQbNumbers(p.id);
+  } catch (err) {
+    console.error(err);
+    return;
+  }
+  const highest = num(state.qbNumbers[p.id]?.highest);
+  if (!highest || num(inv.number) > highest) return;
+  const was = inv.number;
+  inv.number = highest + 1;
+  if (num(p.nextNumber) <= inv.number) p.nextNumber = inv.number + 1;
+  persist();
+  touchProfile();
+  toast(`#${was} is already used in QuickBooks, so this invoice is #${inv.number}`);
+}
+
 /** Load what this invoice already is in QuickBooks, for the line under the review buttons. */
 export async function loadQbSync(invoiceId) {
   if (!invoiceId || !state.signedIn) return;
@@ -1806,6 +1837,7 @@ export async function sendToQuickBooks() {
   state.qbOk = null;
   state.qbMsg = 'Sending to QuickBooks…';
   try {
+    await clearOfQuickBooks(p, inv);
     const r = await pushToQuickBooks(p, inv);
     if (!r.ok) { state.qbOk = false; state.qbMsg = r.error; return; }
     const d = r.data;
@@ -1829,7 +1861,9 @@ export async function loadQbNumbers(mechanicId) {
 /** The next number QuickTurn will give this mechanic's invoices (same rule as nextNumber()). */
 export function nextNumberFor(p) {
   const used = state.invoices.filter((i) => i.profileId === p.id).map((i) => num(i.number));
-  return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), 0) || 1001;
+  // Past their highest QuickBooks number too, when it's known: invoices made there by hand.
+  const qb = num(state.qbNumbers[p.id]?.highest);
+  return Math.max(num(p.nextNumber) || 1001, ...used.map((n) => n + 1), qb ? qb + 1 : 0, 0) || 1001;
 }
 
 /**
