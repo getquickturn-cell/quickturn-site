@@ -1,9 +1,9 @@
 {
   "name": "quickturn-site",
   "private": true,
-  "description": "getquickturn.com — marketing site and the QuickTurn invoice app at /app",
+  "description": "getquickturn.com — marketing site, the QuickTurn invoice app at /app, and the rep dialer at /sell",
   "scripts": {
-    "test": "node --test app/js/core.test.mjs app/js/app.test.mjs"
+    "test": "node --test app/js/core.test.mjs app/js/app.test.mjs sell/js/sell.test.mjs"
   },
   "devDependencies": {
     "@vue/compiler-dom": "^3.5.45",

@@ -1,6 +1,55 @@
 -- QuickTurn database (run once in Supabase > SQL Editor)
 -- Team workspace: every invited, signed-in user (Aaron, Danny) shares the same data.
 -- Public sign-ups are OFF, so "authenticated" = invited team members only.
+--
+-- ...with one exception since the rep dialer (getquickturn.com/sell): sales reps also sign in
+-- to this project, and a rep must never see a mechanic, an invoice or a text. Reps are the rows
+-- in `sales_reps` with role 'rep', and the restrictive policies near the end of this file shut
+-- them out of every team table. Admins (Danny, Aaron) keep the team's full access.
+--
+-- Defined first, because the invoice-number function and the restrictive policies below both
+-- call it, and a SQL function body is checked against what exists when it is created.
+
+create table if not exists public.sales_reps (
+  user_id     uuid primary key references auth.users(id) on delete cascade,
+  email       text not null,
+  -- Must match an option of the Call Tracker's "Assigned To" select exactly ("Trevor"), because
+  -- that is the only link between a Notion lead and the rep who owns it.
+  name        text not null unique,
+  role        text not null default 'rep' check (role in ('admin', 'rep')),
+  -- Off = locked out. The sales-dialer function checks this on every request, which is what makes
+  -- disabling immediate: banning the login only stops the *next* token refresh, up to an hour away.
+  active      boolean not null default true,
+  daily_goal  integer not null default 20 check (daily_goal between 1 and 500),
+  created_at  timestamptz not null default now()
+);
+alter table public.sales_reps enable row level security;
+
+-- True when the signed-in user must be kept out of the team's data: a sales rep, or anyone the
+-- dialer has turned off. Security definer so it can read sales_reps and auth.users from inside a
+-- policy without either needing a policy of its own.
+--
+-- Two sources, because one is not enough. The sales_reps row is the live answer (role, active).
+-- But a login with NO row would otherwise count as team -- and that happens: an add that created
+-- the login and then failed to insert the row, or somebody deleting a rep's row to "remove" them.
+-- So every login the dialer creates is also flagged in its app_metadata (sales_rep = true), which
+-- only the service role can write, and that flag decides when there is no row. Danny, Aaron and
+-- Koby predate the dialer, carry no flag, and keep the team access they have today.
+create or replace function public.is_sales_rep_only()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select coalesce(
+    (select r.role = 'rep' or not r.active from public.sales_reps r where r.user_id = auth.uid()),
+    (select coalesce((u.raw_app_meta_data->>'sales_rep')::boolean, false) from auth.users u where u.id = auth.uid()),
+    false
+  )
+$$;
+revoke all on function public.is_sales_rep_only() from public, anon;
+grant execute on function public.is_sales_rep_only() to authenticated, service_role;
 
 create table if not exists public.mechanics (
   id          text primary key,
@@ -45,6 +94,11 @@ declare
   taken boolean;
   n integer;
 begin
+  -- A sales rep is signed in to this project too, and this function bypasses RLS.
+  if public.is_sales_rep_only() then
+    raise exception 'Not allowed' using errcode = 'insufficient_privilege';
+  end if;
+
   -- Serialises concurrent callers for this mechanic. Also the reason an unknown mechanic is an
   -- error rather than a silent 1001: that would be a number nothing else knows about.
   perform 1 from public.mechanics where id = mech for update;
@@ -81,7 +135,9 @@ begin
 end
 $$;
 
-revoke all on function public.next_invoice_number(text, text, integer) from public;
+-- From anon as well, not only public: Supabase grants EXECUTE on new functions to anon directly,
+-- so "from public" alone left this callable with nothing but the public anon key.
+revoke all on function public.next_invoice_number(text, text, integer) from public, anon;
 grant execute on function public.next_invoice_number(text, text, integer) to authenticated;
 
 
@@ -277,6 +333,8 @@ as $$
          coalesce(max(m.ask_tries), 0)       as asks
   from public.inbound_messages m
   where m.status = 'new' and m.mechanic_id is not null
+    -- Security definer bypasses RLS, so the rep lock-out has to be stated here as well.
+    and not public.is_sales_rep_only()
   group by m.mechanic_id
   having max(m.received_at) < now() - make_interval(mins => settle_minutes)
      -- Nothing new since the automation last acted, so there is nothing to act on.
@@ -292,6 +350,7 @@ $$;
 -- Only the schedule calls this, and it calls it with the service role, which bypasses RLS and
 -- every grant below. Granted to authenticated as well so the team can run it by hand to see
 -- what the automation would pick up, which is the only way to check it without waiting.
+revoke all on function public.auto_job_candidates(integer, integer, integer) from public, anon;
 grant execute on function public.auto_job_candidates(integer, integer, integer) to authenticated;
 
 alter table public.mechanics        enable row level security;
@@ -414,3 +473,220 @@ drop policy if exists "team read qbo customers" on public.qbo_customers;
 create policy "team read qbo customers" on public.qbo_customers for select to authenticated using (true);
 
 alter table public.qbo_connections add column if not exists customers_synced_at timestamptz;
+
+
+-- ===========================================================================
+-- Rep dialer (getquickturn.com/sell)
+-- ===========================================================================
+--
+-- The Notion Call Tracker stays the source of truth for leads. Everything below is either a
+-- cache of it, or a record Notion has no place for (who made which call, who is owed what).
+--
+-- Every table here is read and written only by the sales-dialer Edge Function, with the service
+-- role. RLS is on with no policies for most of them, so the browser -- a rep's or anybody's --
+-- cannot reach them directly through PostgREST at all. The function is the one door, and it
+-- checks the rep on every request.
+
+-- Keep sales reps (and turned-off users) out of every team table. RESTRICTIVE, so it is ANDed with the existing
+-- "team all" policies instead of being one more way in: an admin passes both, a rep passes
+-- neither. Additive on purpose -- the policies the invoice app runs on are left exactly as they
+-- were, and dropping these four lines restores the old behaviour.
+drop policy if exists "no sales reps" on public.mechanics;
+create policy "no sales reps" on public.mechanics as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.invoices;
+create policy "no sales reps" on public.invoices as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.inbound_messages;
+create policy "no sales reps" on public.inbound_messages as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.outbound_messages;
+create policy "no sales reps" on public.outbound_messages as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.draft_reviews;
+create policy "no sales reps" on public.draft_reviews as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.qbo_invoice_sync;
+create policy "no sales reps" on public.qbo_invoice_sync as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.qbo_customers;
+create policy "no sales reps" on public.qbo_customers as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+drop policy if exists "no sales reps" on public.app_settings;
+create policy "no sales reps" on public.app_settings as restrictive for all to authenticated
+  using (not (select public.is_sales_rep_only())) with check (not (select public.is_sales_rep_only()));
+
+-- A rep may read their own row, so the page can say who is signed in even if the function is
+-- down. Nobody writes it from the browser; adding and disabling reps goes through the function.
+drop policy if exists "rep reads self" on public.sales_reps;
+create policy "rep reads self" on public.sales_reps for select to authenticated
+  using (user_id = auth.uid());
+
+-- The rep's leads, copied from Notion.
+--
+-- Notion's free plan rations database queries for the whole workspace (we ran out on
+-- Dec 28, 2026), so a screen load must not be a query. The function refreshes one rep's slice of
+-- this table at most every few minutes and serves the queue from here; a single save updates
+-- one row in place, which is a single-page Notion call and costs nothing against that budget.
+create table if not exists public.sales_leads (
+  page_id      text primary key,               -- the Notion page id
+  assigned_to  text,                           -- the Assigned To option, i.e. sales_reps.name
+  url          text,
+  business     text,
+  owner        text,
+  phone        text,
+  city         text,
+  state        text,
+  email        text,
+  website      text,
+  status       text,
+  notes        text,
+  last_called  date,
+  follow_up    date,
+  best         boolean not null default false,
+  mobile       boolean not null default false,
+  notion_edited_at timestamptz,
+  synced_at    timestamptz not null default now()
+);
+create index if not exists sales_leads_rep_idx on public.sales_leads (assigned_to);
+alter table public.sales_leads enable row level security;
+
+-- When each rep's slice was last refreshed from Notion, and whether a refresh is running now.
+create table if not exists public.sales_sync (
+  assigned_to   text primary key,
+  synced_at     timestamptz,
+  running_since timestamptz,
+  last_error    text
+);
+alter table public.sales_sync enable row level security;
+
+-- Claim a refresh for one rep, or decline because it is fresh or already running.
+--
+-- Atomic, so two phones opening the dialer at once cost one Notion refresh, not two. A refresh
+-- that died mid-way (the function timed out) frees itself after two minutes.
+create or replace function public.sales_claim_sync(rep text, fresh_seconds integer, force boolean default false)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  claimed integer;
+begin
+  insert into public.sales_sync (assigned_to) values (rep) on conflict (assigned_to) do nothing;
+  update public.sales_sync
+     set running_since = now()
+   where assigned_to = rep
+     and (running_since is null or running_since < now() - interval '2 minutes')
+     and (force or synced_at is null or synced_at < now() - make_interval(secs => fresh_seconds));
+  get diagnostics claimed = row_count;
+  return claimed > 0;
+end
+$$;
+revoke all on function public.sales_claim_sync(text, integer, boolean) from public, anon, authenticated;
+grant execute on function public.sales_claim_sync(text, integer, boolean) to service_role;
+
+-- Every call a rep logs. Separate from Notion on purpose: Notion holds the lead's current state,
+-- this holds what happened and who did it, which is what stats and commission are counted from.
+-- rep_name is kept beside rep_id so the history still reads after a rep's login is deleted.
+create table if not exists public.sales_calls (
+  id           bigint generated always as identity primary key,
+  called_at    timestamptz not null default now(),
+  call_date    date not null,                    -- the day in Mountain time, as the rep saw it
+  rep_id       uuid references public.sales_reps(user_id) on delete set null,
+  rep_name     text not null,
+  page_id      text not null,
+  business     text,
+  outcome      text not null,                    -- the button tapped (Wrong number stays Wrong number)
+  status_saved text not null,                    -- what went to Call Status
+  notes        text,
+  follow_up    date,
+  follow_up_time text,
+  calendar_event_id text,
+  calendar_error text,
+  alert_error  text
+);
+create index if not exists sales_calls_rep_day_idx on public.sales_calls (rep_name, call_date desc);
+create index if not exists sales_calls_page_idx on public.sales_calls (page_id);
+alter table public.sales_calls enable row level security;
+
+-- A lead whose mechanic has made their first payment, which is when the rep's $50 is owed.
+--
+-- Marked by an admin for now. Nothing in billing tells us yet when a mechanic first pays (an open
+-- question in the spec), so this is the place that event will land when it does; until then a
+-- person marks it, and the rep stats count from here either way.
+create table if not exists public.sales_conversions (
+  page_id       text primary key,
+  rep_name      text not null,
+  business      text,
+  first_paid_on date not null,
+  mechanic_id   text,                            -- the invoice app's mechanic, once linked
+  marked_by     uuid,
+  marked_at     timestamptz not null default now(),
+  paid_out_on   date                              -- when the rep was actually paid for it
+);
+alter table public.sales_conversions enable row level security;
+
+-- The call script and objections, so an admin can change the words without a code change.
+-- One row. Empty means the dialer uses the script built into the page.
+create table if not exists public.sales_script (
+  id          text primary key default 'script',
+  data        jsonb not null,                    -- { steps: [...], objections: [...] }
+  updated_at  timestamptz not null default now(),
+  updated_by  uuid
+);
+alter table public.sales_script enable row level security;
+
+-- Request counting for the function's rate limits: fixed windows per user and bucket.
+create table if not exists public.sales_rate (
+  user_id      uuid not null,
+  bucket       text not null,
+  window_start timestamptz not null,
+  hits         integer not null default 0,
+  primary key (user_id, bucket)
+);
+alter table public.sales_rate enable row level security;
+
+-- Count one request; true if it is within `max_hits` for the current window.
+create or replace function public.sales_rate_hit(uid uuid, bucket_name text, max_hits integer, window_seconds integer)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  n integer;
+begin
+  insert into public.sales_rate as r (user_id, bucket, window_start, hits)
+  values (uid, bucket_name, now(), 1)
+  on conflict (user_id, bucket) do update
+     set hits = case when r.window_start < now() - make_interval(secs => window_seconds) then 1 else r.hits + 1 end,
+         window_start = case when r.window_start < now() - make_interval(secs => window_seconds) then now() else r.window_start end
+  returning hits into n;
+  return n <= max_hits;
+end
+$$;
+revoke all on function public.sales_rate_hit(uuid, text, integer, integer) from public, anon, authenticated;
+grant execute on function public.sales_rate_hit(uuid, text, integer, integer) to service_role;
+
+-- The auth user for an email, so adding a rep who already has a login links it instead of failing.
+-- GoTrue has no get-by-email endpoint, and its list filter is a case-sensitive substring match.
+create or replace function public.sales_user_id_for(addr text)
+returns uuid
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select id from auth.users where lower(email) = lower(trim(addr)) limit 1
+$$;
+revoke all on function public.sales_user_id_for(text) from public, anon, authenticated;
+grant execute on function public.sales_user_id_for(text) to service_role;
+
+-- First admins. Run once, after each person has a login (Authentication > Users > Add user, with
+-- Auto Confirm ticked), with their real email in place of the placeholder. After this, admins add
+-- reps from the dialer's Reps screen.
+--
+--   insert into public.sales_reps (user_id, email, name, role)
+--   select id, email, 'Danny', 'admin' from auth.users where lower(email) = lower('DANNY_EMAIL_HERE')
+--   on conflict (user_id) do update set role = 'admin', name = excluded.name, active = true;

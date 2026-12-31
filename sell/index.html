@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>QuickTurn — dialer</title>
+
+<link rel="icon" href="../favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="../media/favicon-32.png">
+<link rel="apple-touch-icon" href="../media/apple-touch-icon.png">
+<meta name="theme-color" content="#0f172a">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400..800&display=swap" rel="stylesheet">
+
+<!-- The invoice app's stylesheet is the base; sell.css adds the dialer. -->
+<link rel="stylesheet" href="../app/app.css">
+<link rel="stylesheet" href="sell.css">
+</head>
+<body>
+
+<!-- The rep dialer. Rendered by js/app.js; every lead read and write goes through the
+     sales-dialer Edge Function, which checks who is signed in. -->
+<div id="app"></div>
+
+<noscript>
+  <p style="padding:24px;font:16px system-ui">The QuickTurn dialer needs JavaScript.</p>
+</noscript>
+
+<!-- The same public Supabase URL and anon key as the invoice app. -->
+<script src="../app/config.js"></script>
+<script type="module" src="js/app.js"></script>
+
+</body>
+</html>

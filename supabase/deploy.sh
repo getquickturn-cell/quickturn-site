@@ -19,6 +19,9 @@
 #
 # And for the scheduled waiting alert (see supabase/cron.sql):
 #   CRON_SECRET, ALERT_EMAIL, ALERT_AFTER_MINUTES (optional, defaults to 120)
+#
+# And for the rep dialer (sales-dialer; the full list is in its header):
+#   NOTION_TOKEN, GOOGLE_SERVICE_ACCOUNT_JSON, SALES_ALERT_PHONES and/or SALES_ALERT_EMAILS
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -34,6 +37,9 @@ cd "$(dirname "$0")/.."
 #                 It also answers CORS preflight (OPTIONS), which platform-level JWT verification
 #                 would reject before the function ever runs.
 #
+#   sales-dialer  Same as draft-invoice: the browser calls it, it checks the caller against
+#                 sales_reps itself, and it has to answer the CORS preflight.
+#
 # --use-api bundles server-side, so a machine without Docker can still deploy.
 FLAGS=(--no-verify-jwt --use-api)
 
@@ -42,6 +48,9 @@ npx --yes supabase functions deploy sms-inbound "${FLAGS[@]}"
 
 echo "Deploying draft-invoice..."
 npx --yes supabase functions deploy draft-invoice "${FLAGS[@]}"
+
+echo "Deploying sales-dialer..."
+npx --yes supabase functions deploy sales-dialer "${FLAGS[@]}"
 
 echo
 echo "Done. Verify with a real text to (385) 438-8995 — a draft should appear in the app Inbox."

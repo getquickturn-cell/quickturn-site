@@ -1,0 +1,256 @@
+/*
+ * The rep dialer's own styles, on top of ../app/app.css.
+ *
+ * The invoice app's stylesheet is the base on purpose: same header, cards, buttons, fields and
+ * sign-in, so the two pages read as one product and a fix to a button lands in both. This file
+ * only adds what a dialer has and an invoice app does not. The layout of the dialer itself is
+ * Danny's page -- one column, phone first, the call button the biggest thing on screen.
+ *
+ * 16px minimum on every input (smaller makes iOS zoom on focus) and 44px minimum tap targets,
+ * as in app.css.
+ */
+
+:root {
+  /* Danny's dialer was teal; the invoice app is slate. The call button keeps the teal, because it
+     is the one control a rep must find without looking, and colour is how they find it. */
+  --teal: #0b5d63;
+  --teal-ink: #ffffff;
+  --teal-soft: #eef5f5;
+  --bad: #a33a12;
+}
+
+/* ---------- Header and admin tabs ---------- */
+
+.brand { cursor: default; font-size: 26px; }
+.brand-sub { font-weight: 500; opacity: 0.75; }
+.who-am-i { font-weight: 600; font-size: 15px; opacity: 0.9; }
+
+/* The admin's screens. On the page rather than the dark bar: five buttons do not fit beside the
+   logo on a phone, and wrapping the header would push the call button down. */
+.admin-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 8px 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+/* The dialer is a single column on any screen: it is a phone screen that may happen to be open
+   on a laptop, and a wide line of script is harder to read mid-call, not easier. */
+.page { max-width: 560px; padding-bottom: 48px; }
+
+.hint { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+
+.state-card { text-align: center; padding: 28px 20px; color: var(--muted); }
+.state-card b { display: block; color: var(--ink); font-size: 19px; margin: 8px 0 6px; }
+.state-card p { margin: 0 0 12px; }
+.state-card .spinner { margin: 0 auto; }
+
+/* ---------- Count and queue tabs ---------- */
+
+.goal-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.goal-row h1 { margin: 0; font-size: 22px; line-height: 1.1; }
+.goal { display: flex; align-items: baseline; gap: 8px; }
+.goal b { font-size: 28px; font-variant-numeric: tabular-nums; }
+.goal span { color: var(--muted); font-size: 14px; }
+
+.bar { height: 8px; border-radius: 8px; background: var(--line); margin: 10px 0 12px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--teal); transition: width 0.3s; }
+
+.queue-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.queue-tabs small { font-weight: 500; opacity: 0.8; }
+.queue-tabs .reload { margin-left: auto; }
+
+/* ---------- The lead ---------- */
+
+.lead { margin-top: 14px; border-radius: 20px; background: var(--teal-soft); padding: 20px; }
+.pos { margin: 0 0 4px; color: var(--muted); font-size: 14px; }
+.biz { margin: 0 0 4px; font-size: 28px; line-height: 1.1; font-weight: 800; overflow-wrap: anywhere; }
+.place { margin: 0; color: var(--muted); }
+.owner { margin: 10px 0 0; font-size: 17px; color: var(--muted); }
+.owner b { color: var(--ink); }
+
+.callrow { display: flex; gap: 8px; align-items: stretch; margin: 18px 0 6px; }
+.call {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 64px;
+  border-radius: 16px;
+  background: var(--teal);
+  color: var(--teal-ink);
+  text-decoration: none;
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.call svg { width: 24px; height: 24px; flex: none; }
+.call:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+.copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 76px;
+  height: 64px;
+  padding: 0;
+  border: 1px solid var(--teal);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--teal);
+  font: 600 13px/1.1 var(--font);
+  cursor: pointer;
+}
+.copy svg { width: 20px; height: 20px; }
+
+.links { display: flex; gap: 16px; flex-wrap: wrap; font-size: 15px; margin-top: 8px; }
+.links a { color: var(--teal); overflow-wrap: anywhere; min-height: 32px; display: inline-flex; align-items: center; }
+
+.prev {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Script ---------- */
+
+.script { margin-top: 16px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--teal-soft); padding: 4px; border-radius: 14px; }
+.seg button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 16px/1 var(--font);
+  cursor: pointer;
+}
+.seg button[aria-selected="true"] { background: var(--card); box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+
+.step { border-bottom: 1px solid var(--line); padding: 12px 6px; border-radius: 8px; transition: background 0.3s; }
+.step h4 { margin: 0 0 4px; font-size: 13px; color: var(--teal); font-weight: 700; }
+.step.flash { background: var(--teal-soft); }
+.say { margin: 0; font-size: 17px; }
+.tip { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
+
+.objection { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.objection summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; }
+.ans { padding: 0 0 12px; }
+.ans .branch { margin-left: 12px; }
+.ans .branch summary { font-weight: 600; color: var(--teal); min-height: 40px; }
+.go {
+  display: inline-block;
+  margin-top: 8px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--teal);
+  font: 700 15px/1 var(--font);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ---------- Logging the call ---------- */
+
+.log { margin-top: 16px; }
+.log h3 { margin: 0 0 8px; font-size: 15px; color: var(--muted); font-weight: 600; }
+.log textarea { min-height: 72px; margin-top: 0; }
+
+/* Date and time side by side, each label above its field: on a 390px phone a single row of
+   label-field-label-field does not fit, and the time box wrapped alone onto the next line. */
+.fu-row {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  grid-template-rows: auto auto;
+  grid-auto-flow: column;
+  gap: 4px 8px;
+  margin-top: 8px;
+}
+.fu-row label { margin: 0; font-weight: 500; font-size: 14px; color: var(--muted); }
+.fu-row input { width: 100%; margin: 0; min-height: 44px; }
+.calnote { margin: 6px 0 10px; font-size: 13px; color: var(--muted); }
+.calnote .btn { font-size: 13px; padding: 0 0 0 4px; }
+
+.outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.outcome {
+  min-height: 48px;
+  padding: 0 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  font: 600 15px/1.2 var(--font);
+  cursor: pointer;
+}
+.outcome.good { background: var(--teal); border-color: var(--teal); color: var(--teal-ink); }
+.outcome.bad { color: var(--bad); }
+.outcome:disabled { opacity: 0.45; cursor: default; }
+/* Picked, not saved: a heavy ring and a tick, because tapping only selects. */
+.outcome[aria-pressed="true"] { outline: 3px solid var(--ink); outline-offset: 1px; }
+.outcome[aria-pressed="true"]::before { content: "✓ "; }
+
+.savenext {
+  width: 100%;
+  height: 56px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--teal);
+  color: var(--teal-ink);
+  font: 800 18px/1 var(--font);
+  cursor: pointer;
+  white-space: pre;
+}
+.savenext:disabled { background: var(--line); color: var(--muted); cursor: default; }
+
+.row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+
+.save-msg { margin: 10px 0 0; font-size: 15px; color: var(--ok-ink); background: var(--ok-bg); padding: 10px 12px; border-radius: 10px; }
+.save-msg.err { color: var(--warn-ink); background: var(--warn-bg); }
+
+/* ---------- Admin screens ---------- */
+
+.assign-btn { width: 100%; margin-top: 16px; }
+.add-btn { margin-top: 14px; }
+
+.money { font-weight: 800; font-size: 18px; color: var(--teal); }
+
+.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.kpis div { background: var(--bg); border-radius: 10px; padding: 10px 12px; }
+.kpis b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; }
+.kpis span { color: var(--muted); font-size: 13px; }
+
+/* Calls per day: a plain column chart, because the question is "is he dialing every day". */
+.days { display: flex; align-items: flex-end; gap: 3px; height: 110px; margin-top: 14px; }
+.day { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.day i { display: block; width: 100%; min-height: 2px; background: var(--teal); border-radius: 3px 3px 0 0; }
+.day-n { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.day-label { font-size: 10px; color: var(--muted); margin-top: 2px; }
+
+.conv-row, .rep-row, .call-row { border-top: 1px solid var(--line); padding: 10px 0; }
+.conv-row, .rep-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.conv-name, .rep-name { display: flex; flex-direction: column; min-width: 0; }
+.conv-actions, .rep-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.conv-actions input { width: auto; margin: 0; }
+.call-row { display: flex; flex-direction: column; font-size: 15px; }
+.call-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.goal-input { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: 500; color: var(--muted); }
+.goal-input input { width: 76px; margin: 0; }
+
+.edit-block { border-top: 1px solid var(--line); padding: 12px 0; }
+.edit-block textarea { margin-top: 8px; }
+.edit-head { display: flex; align-items: center; gap: 6px; }
+.edit-head input { margin: 0; flex: 1; }
+.branch-edit { margin-left: 16px; border-top-style: dashed; }
+.script-editor .check { font-weight: 500; font-size: 14px; }
