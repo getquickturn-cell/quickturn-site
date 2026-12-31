@@ -270,6 +270,18 @@ async function syncRep(name: string, force = false): Promise<{ ran: boolean; err
 
   const started = new Date().toISOString();
   try {
+    // A name that is not an Assigned To option has no leads by definition -- and asking Notion
+    // anyway is an error ("select option not found"), not an empty list. An admin like Koby,
+    // who need not be an option, would otherwise see "Can't load your leads" instead of none.
+    if (!optionsOf((await schema()).properties?.[FIELDS.assignedTo]).includes(name)) {
+      await db(`sales_leads?assigned_to=${eq(name)}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
+      await db(`sales_sync?assigned_to=${eq(name)}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ synced_at: new Date().toISOString(), running_since: null, last_error: null }),
+      });
+      return { ran: true };
+    }
+
     const t = await types();
     const filter = {
       and: [
