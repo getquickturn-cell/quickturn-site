@@ -646,12 +646,16 @@ async function options(rep: Rep) {
   });
 }
 
-/** Uncalled, unassigned leads with a phone number in one state -- the pool assigning draws from. */
-async function poolFilter(state: string) {
+/**
+ * Uncalled leads with a phone number -- the pool assigning draws from. With no `from`, the
+ * unassigned ones; with a `from`, the ones assigned to that name (a reassign). Only uncalled
+ * leads ever move: a follow-up stays with the rep who had the conversation.
+ */
+async function poolFilter(state: string, from = "") {
   const t = await types();
   const parts: unknown[] = [
     statusFilter(t, [NOT_CALLED], true),
-    choiceFilter(FIELDS.assignedTo, t[FIELDS.assignedTo], { is_empty: true }),
+    choiceFilter(FIELDS.assignedTo, t[FIELDS.assignedTo], from ? { equals: from } : { is_empty: true }),
   ];
   if (state) parts.push(choiceFilter(FIELDS.state, t[FIELDS.state], { equals: state }));
   if (t[FIELDS.phone] === "phone_number") parts.push({ property: FIELDS.phone, phone_number: { is_not_empty: true } });
@@ -666,11 +670,24 @@ const poolSorts = async () => {
   return out;
 };
 
+/**
+ * The state and the "from" name of an assign. A state is required when handing out unassigned
+ * leads (the whole tracker at once is never what's meant); a reassign may take every state, as
+ * when a rep leaves. `from` has to be an Assigned To option, or Notion refuses the filter.
+ */
+async function poolArgs(body: Record<string, unknown>) {
+  const state = String(body.state || "");
+  const from = String(body.from || "");
+  if (from && !(await isAssignee(from))) throw new Refusal(400, `"${from}" isn't an Assigned To option in the Call Tracker.`);
+  if (!state && !from) throw new Refusal(400, "Pick a state.");
+  return { state, from };
+}
+
 async function assignPreview(rep: Rep, body: Record<string, unknown>) {
   adminOnly(rep);
   await limit(rep, "assign", 20, 60);
-  const state = String(body.state || "");
-  const { pages, complete } = await queryAll(await poolFilter(state), 100);
+  const { state, from } = await poolArgs(body);
+  const { pages, complete } = await queryAll(await poolFilter(state, from), 100);
   return json({ available: pages.length, more: !complete });
 }
 
@@ -680,16 +697,16 @@ async function assign(rep: Rep, body: Record<string, unknown>) {
   await limit(rep, "assign", 20, 60);
   const to = String(body.rep || "");
   const count = Math.floor(Number(body.count));
-  const state = String(body.state || "");
+  const { state, from } = await poolArgs(body);
   if (!(count >= 1 && count <= 100)) throw new Refusal(400, "Assign between 1 and 100 leads at a time.");
-  if (!state) throw new Refusal(400, "Pick a state.");
+  if (from && from === to) throw new Refusal(400, `Those leads are already ${to}'s. Pick someone else to give them to.`);
 
   const target = (await db(`sales_reps?name=${eq(to)}&select=name,active`))?.[0];
   if (!target) throw new Refusal(400, "Pick a rep.");
   if (!target.active) throw new Refusal(400, `${to} is turned off. Turn them back on before giving them leads.`);
 
   const t = await types();
-  const { pages } = await queryAll(await poolFilter(state), count, await poolSorts());
+  const { pages } = await queryAll(await poolFilter(state, from), count, await poolSorts());
 
   // Notion averages three requests a second per integration. Two at a time stays under it and
   // still assigns fifty leads in well under a minute.
